@@ -1,3 +1,4 @@
 version: 1
 bundleID: com.guitaripod.anvil
 infoPath: InfoAdditions.plist
+iconPath: Resources/AppIcon.png

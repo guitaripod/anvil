@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#33ECD6"/>
+      <stop offset="0.45" stop-color="#12B7A6"/>
+      <stop offset="1" stop-color="#0A4B47"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.62">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vignette" cx="0.5" cy="0.5" r="0.72">
+      <stop offset="0.6" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#00302E" stop-opacity="0.34"/>
+    </radialGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FCFEFE"/>
+      <stop offset="0.40" stop-color="#E7F0F0"/>
+      <stop offset="0.72" stop-color="#C2D5D5"/>
+      <stop offset="1" stop-color="#9FB9B9"/>
+    </linearGradient>
+    <linearGradient id="topsheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="22"/>
+      <feOffset dx="0" dy="22" result="o"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.42"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <rect width="1024" height="1024" fill="url(#vignette)"/>
+
+  <g transform="translate(0,-8)" filter="url(#shadow)">
+    <path d="M 178 410
+             C 218 380 272 372 328 370
+             L 802 370
+             L 802 452
+             L 654 452
+             C 598 452 566 490 552 536
+             C 544 562 546 586 560 612
+             C 578 646 632 662 676 670
+             L 700 704
+             L 706 730
+             L 318 730
+             L 324 704
+             L 348 670
+             C 392 662 446 646 464 612
+             C 478 586 480 562 472 536
+             C 458 490 426 452 370 452
+             L 306 452
+             C 254 452 212 446 178 410
+             Z"
+          fill="url(#steel)"/>
+    <path d="M 306 452 L 654 452 C 598 452 566 490 552 536 L 472 536 C 458 490 426 452 370 452 Z"
+          fill="#000000" fill-opacity="0.10"/>
+    <path d="M 328 370 L 802 370 L 802 396 L 328 396 Z" fill="url(#topsheen)"/>
+    <path d="M 178 410 C 212 446 254 452 306 452 L 306 458 C 250 458 208 450 176 414 Z"
+          fill="#000000" fill-opacity="0.08"/>
+  </g>
+</svg>
