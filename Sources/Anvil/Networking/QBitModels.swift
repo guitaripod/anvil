@@ -1,6 +1,7 @@
 import Foundation
 
-struct Torrent: Sendable, Hashable, Identifiable {
+/// One immutable reading of a torrent. A change arrives as a new instance, so equality is identity and lists of thousands copy and compare cheaply.
+final class Torrent: Sendable, Hashable, Identifiable {
     let hash: String
     let name: String
     let size: Int64
@@ -34,64 +35,46 @@ struct Torrent: Sendable, Hashable, Identifiable {
     var id: String { hash }
     var isComplete: Bool { progress >= 1 }
     var isActive: Bool { dlspeed > 0 || upspeed > 0 }
-}
 
-extension Torrent: Decodable {
-    private enum CodingKeys: String, CodingKey {
-        case hash, name, size, progress, dlspeed, upspeed, ratio, eta, state, category, downloaded, uploaded, comment
-        case numSeeds = "num_seeds"
-        case numComplete = "num_complete"
-        case numLeechs = "num_leechs"
-        case numIncomplete = "num_incomplete"
-        case addedOn = "added_on"
-        case completionOn = "completion_on"
-        case savePath = "save_path"
-        case magnetUri = "magnet_uri"
-        case timeActive = "time_active"
-        case lastActivity = "last_activity"
-        case forceStart = "force_start"
-        case isPrivate = "private"
-        case piecesHave = "pieces_have"
-        case piecesNum = "pieces_num"
-        case pieceSize = "piece_size"
-        case trackersCount = "trackers_count"
+    /// Reads the held `sync/maindata` fields directly, so a poll never re-encodes a torrent to decode it. A missing or mistyped field takes its default.
+    init(hash: String, raw: [String: Any]) {
+        func number(_ key: String) -> NSNumber? { raw[key] as? NSNumber }
+        func long(_ key: String) -> Int64 { number(key)?.int64Value ?? 0 }
+        func text(_ key: String) -> String { raw[key] as? String ?? "" }
+        self.hash = hash
+        name = text("name")
+        size = long("size")
+        progress = number("progress")?.doubleValue ?? 0
+        dlspeed = long("dlspeed")
+        upspeed = long("upspeed")
+        numSeeds = number("num_seeds")?.intValue ?? 0
+        numComplete = number("num_complete")?.intValue ?? 0
+        numLeechs = number("num_leechs")?.intValue ?? 0
+        numIncomplete = number("num_incomplete")?.intValue ?? 0
+        ratio = number("ratio")?.doubleValue ?? 0
+        eta = number("eta")?.int64Value ?? 8_640_000
+        state = TorrentState(rawValue: text("state")) ?? .unknown
+        category = text("category")
+        addedOn = long("added_on")
+        completionOn = long("completion_on")
+        downloaded = long("downloaded")
+        uploaded = long("uploaded")
+        savePath = text("save_path")
+        magnetUri = text("magnet_uri")
+        timeActive = long("time_active")
+        lastActivity = long("last_activity")
+        forceStart = number("force_start")?.boolValue ?? false
+        isPrivate = number("private")?.boolValue ?? false
+        piecesHave = number("pieces_have")?.intValue
+        piecesNum = number("pieces_num")?.intValue
+        pieceSize = number("piece_size")?.int64Value
+        comment = text("comment")
+        trackersCount = number("trackers_count")?.intValue
     }
 
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        func read<Value: Decodable>(_ key: CodingKeys, or fallback: Value) -> Value {
-            (try? values.decodeIfPresent(Value.self, forKey: key)) ?? fallback
-        }
-        hash = try values.decode(String.self, forKey: .hash)
-        name = read(.name, or: "")
-        size = read(.size, or: 0)
-        progress = read(.progress, or: 0)
-        dlspeed = read(.dlspeed, or: 0)
-        upspeed = read(.upspeed, or: 0)
-        numSeeds = read(.numSeeds, or: 0)
-        numComplete = read(.numComplete, or: 0)
-        numLeechs = read(.numLeechs, or: 0)
-        numIncomplete = read(.numIncomplete, or: 0)
-        ratio = read(.ratio, or: 0)
-        eta = read(.eta, or: 8_640_000)
-        state = TorrentState(rawValue: read(.state, or: "")) ?? .unknown
-        category = read(.category, or: "")
-        addedOn = read(.addedOn, or: 0)
-        completionOn = read(.completionOn, or: 0)
-        downloaded = read(.downloaded, or: 0)
-        uploaded = read(.uploaded, or: 0)
-        savePath = read(.savePath, or: "")
-        magnetUri = read(.magnetUri, or: "")
-        timeActive = read(.timeActive, or: 0)
-        lastActivity = read(.lastActivity, or: 0)
-        forceStart = read(.forceStart, or: false)
-        isPrivate = read(.isPrivate, or: false)
-        piecesHave = read(.piecesHave, or: nil)
-        piecesNum = read(.piecesNum, or: nil)
-        pieceSize = read(.pieceSize, or: nil)
-        comment = read(.comment, or: "")
-        trackersCount = read(.trackersCount, or: nil)
-    }
+    static func == (left: Torrent, right: Torrent) -> Bool { left === right }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 struct ServerState: Sendable, Equatable {

@@ -9,8 +9,26 @@ enum Theme {
     static let checkingColor = UIColor.systemOrange
     static let queuedColor = UIColor.systemPurple
 
-    /// A text style at a chosen weight that still follows Dynamic Type.
+    private struct FontKey: Hashable {
+        let style: UIFont.TextStyle
+        let weight: CGFloat
+        let monospacedDigits: Bool
+        let category: UIContentSizeCategory
+    }
+
+    @MainActor private static var fonts: [FontKey: UIFont] = [:]
+
+    /// A text style at a chosen weight that still follows Dynamic Type, built once per text size.
+    @MainActor
     static func font(_ style: UIFont.TextStyle, weight: UIFont.Weight, monospacedDigits: Bool = false) -> UIFont {
+        let key = FontKey(style: style, weight: weight.rawValue, monospacedDigits: monospacedDigits, category: UIApplication.shared.preferredContentSizeCategory)
+        if let font = fonts[key] { return font }
+        let font = makeFont(style, weight: weight, monospacedDigits: monospacedDigits)
+        fonts[key] = font
+        return font
+    }
+
+    private static func makeFont(_ style: UIFont.TextStyle, weight: UIFont.Weight, monospacedDigits: Bool) -> UIFont {
         let size = UIFont.preferredFont(forTextStyle: style, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize
         let base = monospacedDigits
             ? UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)

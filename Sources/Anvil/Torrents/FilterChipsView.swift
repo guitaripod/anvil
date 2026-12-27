@@ -6,6 +6,7 @@ final class FilterChipsView: UIView {
     private(set) var selected = TorrentFilter.all
     private var counts: [TorrentFilter: Int] = [:]
     private var buttons: [TorrentFilter: UIButton] = [:]
+    private var drawn: [TorrentFilter: String] = [:]
     private let scrollView = UIScrollView()
 
     override init(frame: CGRect) {
@@ -41,6 +42,7 @@ final class FilterChipsView: UIView {
         ])
         render()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: FilterChipsView, _: UITraitCollection) in
+            view.drawn = [:]
             view.render()
         }
     }
@@ -66,6 +68,9 @@ final class FilterChipsView: UIView {
         for (filter, button) in buttons {
             let count = counts[filter] ?? 0
             let isSelected = filter == selected
+            let appearance = "\(counts.isEmpty) \(count) \(isSelected)"
+            guard drawn[filter] != appearance else { continue }
+            drawn[filter] = appearance
             button.isHidden = !isSelected && count == 0 && (filter == .errored || filter == .active || filter == .stopped)
             button.configuration = configuration(for: filter, count: count, isSelected: isSelected)
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button

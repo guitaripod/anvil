@@ -9,6 +9,7 @@ final class TorrentFilesViewController: UIViewController {
     private var dataSource: UICollectionViewDiffableDataSource<Int, Int>!
     private var files: [Int: TorrentFile] = [:]
     private var hasLoaded = false
+    private var lastFetched: [TorrentFile] = []
     private let poller = Poller()
 
     init(store: TorrentStore, hash: String) {
@@ -111,7 +112,9 @@ final class TorrentFilesViewController: UIViewController {
         }
     }
 
-    private func apply(_ fetched: [TorrentFile]) {
+    func apply(_ fetched: [TorrentFile]) {
+        guard !hasLoaded || fetched != lastFetched else { return }
+        lastFetched = fetched
         let changed = fetched.filter { files[$0.index] != nil && files[$0.index] != $0 }.map(\.index)
         files = Dictionary(fetched.map { ($0.index, $0) }, uniquingKeysWith: { _, new in new })
         var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()

@@ -12,6 +12,10 @@ final class TorrentsViewController: UIViewController {
     private var category: String?
     private var searchText = ""
     private var rendered: [String: Torrent] = [:]
+    private var shownHashes: [String] = []
+    private var shownState = ""
+    private var isCovered = false
+    private var isStale = false
     #if targetEnvironment(simulator)
     private var followedRoute = false
     #endif
@@ -33,12 +37,20 @@ final class TorrentsViewController: UIViewController {
         configureList()
         configureFilterBar()
         configureBars()
-        observeChanges { [weak self] in self?.render() }
+        observeChanges { [weak self] in self?.renderList() }
+        observeChanges { [weak self] in self?.renderStatus() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isCovered = false
+        if isStale { renderList() }
         navigationController?.setToolbarHidden(contentUnavailableConfiguration != nil, animated: animated)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        isCovered = true
     }
 
     private func configureList() {
@@ -134,25 +146,54 @@ final class TorrentsViewController: UIViewController {
         }
     }
 
-    private func render() {
-        let all = Array(store.torrents.values)
-        let inCategory = category.map { wanted in all.filter { $0.category == wanted } } ?? all
+    func render() {
+        renderList()
+        renderStatus()
+    }
+
+    /// Filters and sorts the library. It waits while another screen covers the list.
+    private func renderList() {
+        let torrents = store.torrents
+        let connection = store.connection
+        let state = "\(connection) \(store.hasLoaded) \(filterBar.selected) \(category ?? "*") \(searchText)"
+        guard !isCovered else {
+            isStale = true
+            return
+        }
+        isStale = false
+
         let filter = filterBar.selected
         let needle = searchText.trimmingCharacters(in: .whitespaces)
-        let visible = order.sorted(inCategory.filter {
-            filter.includes($0) && (needle.isEmpty || $0.name.localizedStandardContains(needle))
-        })
+        var counts = [TorrentFilter: Int](uniqueKeysWithValues: TorrentFilter.allCases.map { ($0, 0) })
+        var matches: [String: Torrent] = [:]
+        for torrent in torrents.values where category == nil || torrent.category == category {
+            for candidate in TorrentFilter.allCases where candidate.includes(torrent) {
+                counts[candidate, default: 0] += 1
+            }
+            if filter.includes(torrent) && (needle.isEmpty || torrent.name.localizedStandardContains(needle)) {
+                matches[torrent.hash] = torrent
+            }
+        }
+        var seeded = shownHashes.compactMap { matches.removeValue(forKey: $0) }
+        seeded.append(contentsOf: matches.values)
+        let visible = order.sorted(seeded)
 
-        filterBar.setCounts(Dictionary(uniqueKeysWithValues: TorrentFilter.allCases.map { filter in
-            (filter, inCategory.count(where: filter.includes))
-        }))
-        statusButton.update(server: store.server, offline: isOffline)
-        updateSubtitle(visible: visible.count, total: all.count)
-        updateUnavailableState(isEmpty: visible.isEmpty)
+        filterBar.setCounts(counts)
         apply(visible)
+        updateSubtitle()
+        if state + "\(visible.isEmpty)" != shownState {
+            shownState = state + "\(visible.isEmpty)"
+            updateUnavailableState(isEmpty: visible.isEmpty)
+        }
         #if targetEnvironment(simulator)
         followSimulatorRoute()
         #endif
+    }
+
+    /// Redraws only the speeds and free space, which change on every poll.
+    private func renderStatus() {
+        statusButton.update(server: store.server, offline: isOffline)
+        updateSubtitle()
     }
 
     #if targetEnvironment(simulator)
@@ -181,14 +222,37 @@ final class TorrentsViewController: UIViewController {
 
     private func apply(_ visible: [Torrent]) {
         guard !collectionView.visibleCells.contains(where: { $0.configurationState.isSwiped }) else { return }
-        let previous = dataSource.snapshot()
-        let existing = Set(previous.itemIdentifiers)
+        let hashes = visible.map(\.hash)
+        let changed = visible.filter { torrent in rendered[torrent.hash].map { $0 != torrent } ?? false }
+        let reordered = hashes != shownHashes
+        guard reordered || !changed.isEmpty else { return }
+
+        guard reordered else { return redraw(changed) }
+
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
-        snapshot.appendItems(visible.map(\.hash))
-        snapshot.reconfigureItems(visible.filter { existing.contains($0.hash) && rendered[$0.hash] != $0 }.map(\.hash))
+        snapshot.appendItems(hashes)
+        snapshot.reconfigureItems(changed.map(\.hash))
+        let animates = reordered && view.window != nil && !shownHashes.isEmpty
+        shownHashes = hashes
         rendered = Dictionary(visible.map { ($0.hash, $0) }, uniquingKeysWith: { _, new in new })
-        dataSource.apply(snapshot, animatingDifferences: view.window != nil && !existing.isEmpty)
+        dataSource.apply(snapshot, animatingDifferences: animates)
+    }
+
+    /// Updates the rows on screen in place; the order held, so there is nothing to diff.
+    private func redraw(_ changed: [Torrent]) {
+        for torrent in changed { rendered[torrent.hash] = torrent }
+        for indexPath in collectionView.indexPathsForVisibleItems {
+            guard let cell = collectionView.cellForItem(at: indexPath) as? UICollectionViewListCell else { continue }
+            refresh(cell, at: indexPath)
+        }
+    }
+
+    private func refresh(_ cell: UICollectionViewListCell, at indexPath: IndexPath) {
+        guard let torrent = torrent(at: indexPath),
+              (cell.contentConfiguration as? TorrentRowConfiguration)?.torrent != torrent
+        else { return }
+        cell.contentConfiguration = TorrentRowConfiguration(torrent: torrent)
     }
 
     private var isOffline: Bool {
@@ -196,15 +260,17 @@ final class TorrentsViewController: UIViewController {
         return false
     }
 
-    private func updateSubtitle(visible: Int, total: Int) {
+    private func updateSubtitle() {
         guard #available(iOS 26.0, *) else { return }
         var parts: [String] = []
         if store.hasLoaded {
-            parts.append(visible == total ? "\(total) torrents" : "\(visible) of \(total)")
+            let total = store.torrents.count
+            parts.append(shownHashes.count == total ? "\(total) torrents" : "\(shownHashes.count) of \(total)")
             if let category { parts.append(category.isEmpty ? "No category" : category) }
             if let free = store.server.freeSpace { parts.append("\(Formatters.byteCount(free)) free") }
         }
-        navigationItem.subtitle = parts.joined(separator: " · ")
+        let subtitle = parts.joined(separator: " · ")
+        if navigationItem.subtitle != subtitle { navigationItem.subtitle = subtitle }
     }
 
     private func updateUnavailableState(isEmpty: Bool) {
@@ -386,6 +452,11 @@ final class TorrentsViewController: UIViewController {
 }
 
 extension TorrentsViewController: UICollectionViewDelegate {
+    /// A row prepared ahead of scrolling can be a poll old by the time it shows.
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if let cell = cell as? UICollectionViewListCell { refresh(cell, at: indexPath) }
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         if let torrent = torrent(at: indexPath) { showDetail(of: torrent) }

@@ -27,6 +27,12 @@ xcodebuild test -scheme Anvil -destination 'platform=iOS Simulator,name=<a simul
 
 Server tests run when `TEST_RUNNER_ANVIL_TEST_SERVER` points at a throwaway qBittorrent with user `admin` and password `anvil-test`.
 
+Screen costs on a 2000-torrent library are printed as `PERF` lines:
+
+```bash
+xcodebuild test -scheme Anvil -configuration Release ENABLE_TESTABILITY=YES -only-testing:AnvilTests/PerformanceTests -destination 'platform=iOS Simulator,name=<a simulator>'
+```
+
 `scripts/install-phone.sh` builds, signs and installs on a phone from a Mac; run it without variables to see what it needs.
 
 ## Layout

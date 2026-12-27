@@ -6,6 +6,7 @@ final class TorrentTrackersViewController: UIViewController {
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var trackers: [String: Tracker] = [:]
+    private var lastFetched: [Tracker]?
     private let poller = Poller()
 
     init(store: TorrentStore, hash: String) {
@@ -74,6 +75,8 @@ final class TorrentTrackersViewController: UIViewController {
     }
 
     private func apply(_ fetched: [Tracker]) {
+        guard fetched != lastFetched else { return }
+        lastFetched = fetched
         let changed = fetched.filter { trackers[$0.url] != nil && trackers[$0.url] != $0 }.map(\.url)
         trackers = Dictionary(fetched.map { ($0.url, $0) }, uniquingKeysWith: { _, new in new })
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()

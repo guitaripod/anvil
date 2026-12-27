@@ -68,7 +68,8 @@ final class TorrentDetailViewController: UIViewController {
     private lazy var actions = TorrentActions(store: store, host: self)
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
-    private var renderedTorrent: Torrent?
+    private var shown: [Item: String] = [:]
+    private var isCovered = false
     private var moreButton: UIBarButtonItem!
 
     init(store: TorrentStore, torrent: Torrent) {
@@ -98,7 +99,14 @@ final class TorrentDetailViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isCovered = false
+        if dataSource != nil { render() }
         navigationController?.setToolbarHidden(true, animated: animated)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        isCovered = true
     }
 
     private func configureList() {
@@ -162,26 +170,51 @@ final class TorrentDetailViewController: UIViewController {
         cell.contentConfiguration = content
     }
 
-    private func render() {
-        if let latest = store.torrents[torrent.hash] {
+    func render() {
+        let latest = store.torrents[torrent.hash]
+        if let latest {
             torrent = latest
         } else if store.hasLoaded, store.connection == .online {
             leave()
             return
         }
-        guard torrent != renderedTorrent else { return }
-        renderedTorrent = torrent
+        guard !isCovered else { return }
 
-        var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
-        snapshot.appendSections(Section.allCases)
-        snapshot.appendItems([.summary], toSection: .summary)
-        snapshot.appendItems([.controls], toSection: .controls)
-        snapshot.appendItems([.files, .trackers], toSection: .content)
-        snapshot.appendItems(Field.transfer.filter { $0.value(for: torrent) != nil }.map(Item.field), toSection: .transfer)
-        snapshot.appendItems(Field.about.filter { $0.value(for: torrent) != nil }.map(Item.field), toSection: .about)
-        let existing = Set(dataSource.snapshot().itemIdentifiers)
-        snapshot.reconfigureItems(snapshot.itemIdentifiers.filter(existing.contains))
+        let transfer = Field.transfer.filter { $0.value(for: torrent) != nil }.map(Item.field)
+        let about = Field.about.filter { $0.value(for: torrent) != nil }.map(Item.field)
+        let items = [Item.summary, .controls, .files, .trackers] + transfer + about
+        let current = Dictionary(uniqueKeysWithValues: items.map { ($0, appearance(of: $0)) })
+        let changed = items.filter { item in shown[item].map { $0 != current[item] } ?? false }
+        let restructured = Set(current.keys) != Set(shown.keys)
+        shown = current
+        guard restructured || !changed.isEmpty else { return }
+
+        var snapshot: NSDiffableDataSourceSnapshot<Section, Item>
+        if restructured {
+            snapshot = NSDiffableDataSourceSnapshot()
+            snapshot.appendSections(Section.allCases)
+            snapshot.appendItems([.summary], toSection: .summary)
+            snapshot.appendItems([.controls], toSection: .controls)
+            snapshot.appendItems([.files, .trackers], toSection: .content)
+            snapshot.appendItems(transfer, toSection: .transfer)
+            snapshot.appendItems(about, toSection: .about)
+        } else {
+            snapshot = dataSource.snapshot()
+        }
+        snapshot.reconfigureItems(changed)
         dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    /// Everything a row draws, so an unchanged row is left alone.
+    private func appearance(of item: Item) -> String {
+        switch item {
+        case .summary:
+            return "\(torrent.name) \(torrent.state) \(torrent.progress) \(torrent.dlspeed) \(torrent.upspeed) \(torrent.eta)"
+        case .controls: return "\(torrent.state.isStopped) \(torrent.forceStart)"
+        case .files: return ""
+        case .trackers: return torrent.trackersCount.map(String.init) ?? ""
+        case .field(let field): return field.value(for: torrent) ?? ""
+        }
     }
 
     /// Returns to the list once the torrent no longer exists on the server.

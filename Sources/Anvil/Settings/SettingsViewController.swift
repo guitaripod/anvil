@@ -26,6 +26,7 @@ final class SettingsViewController: UIViewController {
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
     private var version: String?
+    private var shown: [Item: String] = [:]
     private var apiVersion: String?
 
     init(store: TorrentStore) {
@@ -131,7 +132,7 @@ final class SettingsViewController: UIViewController {
         }
     }
 
-    private func render() {
+    func render() {
         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
         snapshot.appendSections(Section.allCases)
         var server: [Item] = [.address, .status, .version, .apiVersion]
@@ -141,10 +142,14 @@ final class SettingsViewController: UIViewController {
         snapshot.appendItems([.totalDownloaded, .totalUploaded, .ratio], toSection: .allTime)
         snapshot.appendItems([.shareLog, .appVersion], toSection: .app)
         snapshot.appendItems([.signOut], toSection: .signOut)
-        _ = (store.server, store.connection)
-        let existing = Set(dataSource.snapshot().itemIdentifiers)
-        snapshot.reconfigureItems(snapshot.itemIdentifiers.filter(existing.contains))
-        dataSource.apply(snapshot, animatingDifferences: false)
+        let current = Dictionary(uniqueKeysWithValues: snapshot.itemIdentifiers.map { ($0, text(for: $0).1 ?? "") })
+        let changed = snapshot.itemIdentifiers.filter { item in shown[item].map { $0 != current[item] } ?? false }
+        let restructured = Set(current.keys) != Set(shown.keys)
+        shown = current
+        guard restructured || !changed.isEmpty else { return }
+        var applied = restructured ? snapshot : dataSource.snapshot()
+        applied.reconfigureItems(changed)
+        dataSource.apply(applied, animatingDifferences: false)
     }
 
     private func loadVersions() {

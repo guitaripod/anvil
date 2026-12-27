@@ -104,14 +104,12 @@ final class TorrentStore {
         }
     }
 
-    private func apply(_ delta: SyncDelta) {
+    func apply(_ delta: SyncDelta) {
         if delta.isFull {
             torrents = Dictionary(delta.updated.map { ($0.hash, $0) }, uniquingKeysWith: { _, new in new })
-        } else if !delta.updated.isEmpty || !delta.removed.isEmpty {
-            var next = torrents
-            for torrent in delta.updated { next[torrent.hash] = torrent }
-            for hash in delta.removed { next[hash] = nil }
-            torrents = next
+        } else {
+            for torrent in delta.updated where torrents[torrent.hash] != torrent { torrents[torrent.hash] = torrent }
+            for hash in delta.removed where torrents[hash] != nil { torrents[hash] = nil }
         }
         if server != delta.server { server = delta.server }
         if categories != delta.categories { categories = delta.categories }

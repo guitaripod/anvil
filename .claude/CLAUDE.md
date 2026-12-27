@@ -15,7 +15,7 @@
 - UIButton.Configuration for all buttons, never setTitle/setImage
 - UIAction closures for all control events, never #selector/@objc target-action
 - UICollectionView with compositional layout + diffable data source for all lists/grids
-- UIContentConfiguration for cell content, never manual subview layout in cells
+- UIContentConfiguration for cell content, never manual subview layout in cells (except TorrentRowContentView, which lays out by frame for scroll speed)
 - No UITableView — use UICollectionView with list layout instead
 - No #selector, no @objc unless strictly required by a system API with no alternative
 - Prefer UIStackView for all multi-view layouts. Only use raw constraints when stack views can't express the layout (e.g., aspect ratio constraints, overlay positioning)

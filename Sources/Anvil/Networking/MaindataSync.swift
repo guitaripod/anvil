@@ -50,10 +50,10 @@ struct MaindataState {
 
         var updated: [Torrent] = []
         for (hash, patch) in root["torrents"] as? [String: [String: Any]] ?? [:] {
-            var raw = torrents[hash] ?? ["hash": hash]
+            var raw = torrents[hash] ?? [:]
             raw.merge(patch) { _, new in new }
             torrents[hash] = raw
-            if let torrent = Self.torrent(from: raw) { updated.append(torrent) }
+            updated.append(Torrent(hash: hash, raw: raw))
         }
 
         let removed = root["torrents_removed"] as? [String] ?? []
@@ -72,13 +72,5 @@ struct MaindataState {
         )
     }
 
-    private static func torrent(from raw: [String: Any]) -> Torrent? {
-        do {
-            let data = try JSONSerialization.data(withJSONObject: raw)
-            return try JSONDecoder().decode(Torrent.self, from: data)
-        } catch {
-            AppLogger.error("Skipping unreadable torrent: \(error)", .sync)
-            return nil
-        }
-    }
+
 }
