@@ -1,91 +1,25 @@
 import UIKit
-import os
 
 final class TorrentsViewController: UIViewController {
-    private let api: APIClient
-    private let log = Logger(subsystem: "com.guitaripod.anvil", category: "torrents")
+    private let store: TorrentStore
+    private lazy var actions = TorrentActions(store: store, host: self)
+    private lazy var statusButton = TransferStatusButton { [weak self] in self?.toggleSpeedLimits() }
 
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
-    private var torrentsByHash: [String: Torrent] = [:]
     private let filterBar = FilterChipsView()
-    private let statsBar = GlobalStatsBar()
-    private let refreshControl = UIRefreshControl()
-    private let emptyView = EmptyStateView()
+    private var order = TorrentOrder.remembered
+    private var category: String?
+    private var searchText = ""
+    private var rendered: [String: Torrent] = [:]
+    #if targetEnvironment(simulator)
+    private var followedRoute = false
+    #endif
 
-    private var torrents: [Torrent] = []
-    private var lastTransfer: TransferInfo?
-    private var currentFilter: TorrentFilter = .all
-    private var searchText: String = ""
-    private var refreshTask: Task<Void, Never>?
-    private var hasLoadedOnce = false
-    private var currentSort: SortKey = SortKey.loadPersisted()
-    private var sortReverse: Bool = SortKey.loadReverse()
-    private var sortButton: UIBarButtonItem!
+    private var filterBarHeight: NSLayoutConstraint!
 
-    enum SortKey: String, CaseIterable {
-        case addedOn = "added_on"
-        case name
-        case size
-        case progress
-        case ratio
-        case dlspeed
-        case upspeed
-        case eta
-        case state
-        case completionOn = "completion_on"
-
-        var title: String {
-            switch self {
-            case .addedOn: return "Date added"
-            case .name: return "Name"
-            case .size: return "Size"
-            case .progress: return "Progress"
-            case .ratio: return "Ratio"
-            case .dlspeed: return "Download speed"
-            case .upspeed: return "Upload speed"
-            case .eta: return "ETA"
-            case .state: return "State"
-            case .completionOn: return "Date completed"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .addedOn: return "calendar.badge.clock"
-            case .name: return "textformat.abc"
-            case .size: return "internaldrive"
-            case .progress: return "chart.bar.fill"
-            case .ratio: return "scale.3d"
-            case .dlspeed: return "arrow.down"
-            case .upspeed: return "arrow.up"
-            case .eta: return "hourglass"
-            case .state: return "circle.grid.2x2"
-            case .completionOn: return "checkmark.circle"
-            }
-        }
-
-        private static let sortKeyDefault = "anvil_sort_key"
-        private static let reverseKeyDefault = "anvil_sort_reverse"
-
-        static func loadPersisted() -> SortKey {
-            if let raw = UserDefaults.standard.string(forKey: sortKeyDefault), let key = SortKey(rawValue: raw) {
-                return key
-            }
-            return .addedOn
-        }
-
-        static func loadReverse() -> Bool {
-            if UserDefaults.standard.object(forKey: reverseKeyDefault) == nil { return true }
-            return UserDefaults.standard.bool(forKey: reverseKeyDefault)
-        }
-
-        func persist() { UserDefaults.standard.set(rawValue, forKey: Self.sortKeyDefault) }
-        static func persistReverse(_ value: Bool) { UserDefaults.standard.set(value, forKey: reverseKeyDefault) }
-    }
-
-    init(api: APIClient) {
-        self.api = api
+    init(store: TorrentStore) {
+        self.store = store
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -96,427 +30,381 @@ final class TorrentsViewController: UIViewController {
         super.viewDidLoad()
         title = "Torrents"
         view.backgroundColor = .systemBackground
-        navigationController?.navigationBar.prefersLargeTitles = true
-        navigationItem.largeTitleDisplayMode = .always
+        configureList()
+        configureFilterBar()
+        configureBars()
+        observeChanges { [weak self] in self?.render() }
+    }
 
-        let search = UISearchController(searchResultsController: nil)
-        search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = "Filter torrents"
-        search.searchResultsUpdater = self
-        navigationItem.searchController = search
-        navigationItem.hidesSearchBarWhenScrolling = true
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setToolbarHidden(contentUnavailableConfiguration != nil, animated: animated)
+    }
 
-        sortButton = UIBarButtonItem(image: UIImage(systemName: "arrow.up.arrow.down"), menu: makeSortMenu())
-        navigationItem.rightBarButtonItem = sortButton
+    private func configureList() {
+        var list = UICollectionLayoutListConfiguration(appearance: .plain)
+        list.separatorConfiguration.topSeparatorVisibility = .hidden
+        list.separatorConfiguration.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 0)
+        list.leadingSwipeActionsConfigurationProvider = { [weak self] in self?.leadingSwipe(at: $0) }
+        list.trailingSwipeActionsConfigurationProvider = { [weak self] in self?.trailingSwipe(at: $0) }
 
-        configureNavBarAppearance()
+        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: list))
+        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        collectionView.delegate = self
+        collectionView.keyboardDismissMode = .onDrag
+        collectionView.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in
+            self?.pullToRefresh()
+        })
+        view.addSubview(collectionView)
+        setContentScrollView(collectionView)
 
+        let registration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, hash in
+            guard let torrent = self?.store.torrents[hash] else { return }
+            cell.contentConfiguration = TorrentRowConfiguration(torrent: torrent)
+        }
+        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { view, indexPath, hash in
+            view.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: hash)
+        }
+    }
+
+    private func configureFilterBar() {
         filterBar.translatesAutoresizingMaskIntoConstraints = false
-        filterBar.onSelect = { [weak self] filter in
-            guard let self else { return }
-            currentFilter = filter
-            applySnapshot(animating: false)
+        filterBar.onSelect = { [weak self] _ in
+            self?.render()
+            self?.scrollToTop()
         }
         view.addSubview(filterBar)
-
-        statsBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(statsBar)
-
-        let layout = makeLayout()
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.delegate = self
-        collectionView.refreshControl = refreshControl
-        collectionView.backgroundColor = .systemBackground
-        collectionView.alwaysBounceVertical = true
-        view.addSubview(collectionView)
-
-        emptyView.translatesAutoresizingMaskIntoConstraints = false
-        emptyView.isHidden = true
-        view.addSubview(emptyView)
-
-        refreshControl.addAction(UIAction { [weak self] _ in Task { await self?.refresh(force: true) } }, for: .valueChanged)
-
+        filterBarHeight = filterBar.heightAnchor.constraint(equalToConstant: 0)
+        sizeFilterBar()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: TorrentsViewController, _: UITraitCollection) in
+            self.sizeFilterBar()
+        }
         NSLayoutConstraint.activate([
             filterBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             filterBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             filterBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-            collectionView.topAnchor.constraint(equalTo: filterBar.bottomAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: statsBar.topAnchor),
-
-            statsBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            statsBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            statsBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            emptyView.centerXAnchor.constraint(equalTo: collectionView.centerXAnchor),
-            emptyView.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor),
-            emptyView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 32),
-            emptyView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            filterBarHeight,
         ])
-
-        configureDataSource()
-    }
-
-    private func configureNavBarAppearance() {
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithDefaultBackground()
-        navigationItem.standardAppearance = appearance
-        navigationItem.scrollEdgeAppearance = appearance
-        navigationItem.compactAppearance = appearance
-        navigationItem.compactScrollEdgeAppearance = appearance
-        filterBar.backgroundColor = .systemBackground
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        startAutoRefresh()
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        refreshTask?.cancel()
-        refreshTask = nil
-    }
-
-    private func makeLayout() -> UICollectionViewCompositionalLayout {
-        UICollectionViewCompositionalLayout { [weak self] _, env in
-            var config = UICollectionLayoutListConfiguration(appearance: .plain)
-            config.backgroundColor = .systemBackground
-            config.separatorConfiguration.topSeparatorVisibility = .hidden
-            config.separatorConfiguration.bottomSeparatorVisibility = .visible
-            config.separatorConfiguration.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
-            config.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in
-                self?.makeLeadingSwipe(for: indexPath)
-            }
-            config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
-                self?.makeTrailingSwipe(for: indexPath)
-            }
-            return NSCollectionLayoutSection.list(using: config, layoutEnvironment: env)
+        if #available(iOS 26.0, *) {
+            let edge = UIScrollEdgeElementContainerInteraction()
+            edge.scrollView = collectionView
+            edge.edge = .top
+            filterBar.addInteraction(edge)
+        } else {
+            filterBar.backgroundColor = .systemBackground
         }
     }
 
-    private func configureDataSource() {
-        let registration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, hash in
-            guard let torrent = self?.torrentsByHash[hash] else { return }
-            cell.contentConfiguration = TorrentRowConfiguration(
-                hash: torrent.hash,
-                name: torrent.name,
-                stateRaw: torrent.state,
-                progress: torrent.progress,
-                size: torrent.size,
-                downloaded: torrent.downloaded,
-                dlspeed: torrent.dlspeed,
-                upspeed: torrent.upspeed,
-                eta: torrent.eta,
-                ratio: torrent.ratio,
-                numSeeds: torrent.numSeeds,
-                numLeechs: torrent.numLeechs
-            )
-            cell.accessories = [.disclosureIndicator()]
-        }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, indexPath, item in
-            cv.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: item)
-        }
+    /// Keeps the floating filters and the list's inset as tall as the text size needs.
+    private func sizeFilterBar() {
+        let height = max(46, UIFontMetrics(forTextStyle: .footnote).scaledValue(for: 46, compatibleWith: traitCollection))
+        filterBarHeight.constant = height
+        collectionView.contentInset.top = height
+        collectionView.verticalScrollIndicatorInsets.top = height
     }
 
-    private func startAutoRefresh() {
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refresh(force: false)
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
-    }
+    private func configureBars() {
+        navigationItem.largeTitleDisplayMode = .always
 
-    private func refresh(force: Bool) async {
-        do {
-            let fetched: [Torrent] = try await api.request(.torrentsInfo(sort: currentSort.rawValue, reverse: sortReverse))
-            try Task.checkCancellation()
-            let info: TransferInfo = try await api.request(.transferInfo)
-            try Task.checkCancellation()
-            self.torrents = fetched
-            self.torrentsByHash = Dictionary(uniqueKeysWithValues: fetched.map { ($0.hash, $0) })
-            self.lastTransfer = info
-            hasLoadedOnce = true
-            applySnapshot(animating: false)
-            refreshFilterCounts()
-            navigationItem.prompt = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            if !hasLoadedOnce {
-                navigationItem.prompt = error.localizedDescription
-            }
-            log.error("Refresh failed: \(error)")
-        }
-        if refreshControl.isRefreshing {
-            refreshControl.endRefreshing()
-        }
-    }
+        let search = UISearchController(searchResultsController: nil)
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = "Search"
+        search.searchResultsUpdater = self
+        navigationItem.searchController = search
 
-    private func filteredTorrents() -> [Torrent] {
-        let needle = searchText.lowercased()
-        return torrents.filter { matches(filter: currentFilter, torrent: $0) }
-            .filter { needle.isEmpty || $0.name.lowercased().contains(needle) }
-    }
-
-    private func matches(filter: TorrentFilter, torrent: Torrent) -> Bool {
-        let state = TorrentState.parse(torrent.state)
-        switch filter {
-        case .all: return true
-        case .downloading: return state.isDownloading
-        case .seeding: return state.isSeeding
-        case .completed: return torrent.progress >= 1.0
-        case .stopped: return state.isStopped
-        case .errored: return state.isErrored
-        }
-    }
-
-    private func refreshFilterCounts() {
-        var counts: [TorrentFilter: Int] = [:]
-        for filter in TorrentFilter.allCases {
-            counts[filter] = torrents.filter { matches(filter: filter, torrent: $0) }.count
-        }
-        filterBar.setCounts(counts)
-    }
-
-    private func applySnapshot(animating: Bool) {
-        let items = filteredTorrents()
-        let hashes = items.map(\.hash)
-        var snap = NSDiffableDataSourceSnapshot<Int, String>()
-        snap.appendSections([0])
-        snap.appendItems(hashes, toSection: 0)
-        snap.reconfigureItems(hashes)
-        dataSource.apply(snap, animatingDifferences: animating)
-        emptyView.isHidden = !items.isEmpty || !hasLoadedOnce
-        emptyView.configure(filter: currentFilter, searchText: searchText)
-        statsBar.update(transfer: lastTransfer, total: torrents.count, visible: items.count)
-    }
-
-    private func torrent(at indexPath: IndexPath) -> Torrent? {
-        guard let hash = dataSource.itemIdentifier(for: indexPath) else { return nil }
-        return torrentsByHash[hash]
-    }
-
-    private func makeLeadingSwipe(for indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let torrent = torrent(at: indexPath) else { return nil }
-        let state = TorrentState.parse(torrent.state)
-        let title = state.isStopped ? "Start" : "Stop"
-        let symbol = state.isStopped ? "play.fill" : "pause.fill"
-        let action = UIContextualAction(style: .normal, title: title) { [weak self] _, _, completion in
-            Task { await self?.toggle(torrent: torrent); completion(true) }
-        }
-        action.image = UIImage(systemName: symbol)
-        action.backgroundColor = state.isStopped ? Theme.uploadColor : Theme.checkingColor
-        return UISwipeActionsConfiguration(actions: [action])
-    }
-
-    private func makeTrailingSwipe(for indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let torrent = torrent(at: indexPath) else { return nil }
-        let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, completion in
-            self?.confirmDelete(torrent: torrent)
-            completion(true)
-        }
-        delete.image = UIImage(systemName: "trash.fill")
-        return UISwipeActionsConfiguration(actions: [delete])
-    }
-
-    private func toggle(torrent: Torrent) async {
-        let state = TorrentState.parse(torrent.state)
-        do {
-            if state.isStopped {
-                try await api.requestVoid(.start(hashes: [torrent.hash]))
-            } else {
-                try await api.requestVoid(.stop(hashes: [torrent.hash]))
-            }
-            await refresh(force: true)
-        } catch {
-            log.error("Toggle failed: \(error)")
-            presentError(error)
-        }
-    }
-
-    private func confirmDelete(torrent: Torrent) {
-        let alert = UIAlertController(title: "Delete torrent?", message: torrent.name, preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: "Remove from list", style: .default) { [weak self] _ in
-            self?.delete(torrent: torrent, withFiles: false)
+        let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
+            self?.showSettings()
         })
-        alert.addAction(UIAlertAction(title: "Remove and delete files", style: .destructive) { [weak self] _ in
-            self?.delete(torrent: torrent, withFiles: true)
+        settings.accessibilityLabel = "Settings"
+        navigationItem.leftBarButtonItem = settings
+
+        let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in
+            self?.showAdd()
         })
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        add.accessibilityLabel = "Add torrent"
+        let sort = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal.decrease"), menu: makeListMenu())
+        sort.accessibilityLabel = "Sort and filter"
+        navigationItem.rightBarButtonItems = [add, sort]
+
+        let status = UIBarButtonItem(customView: statusButton)
+        if #available(iOS 26.0, *) {
+            toolbarItems = [status, .flexibleSpace(), navigationItem.searchBarPlacementBarButtonItem]
+        } else {
+            toolbarItems = [.flexibleSpace(), status, .flexibleSpace()]
         }
-        present(alert, animated: true)
     }
 
-    private func delete(torrent: Torrent, withFiles: Bool) {
+    private func render() {
+        let all = Array(store.torrents.values)
+        let inCategory = category.map { wanted in all.filter { $0.category == wanted } } ?? all
+        let filter = filterBar.selected
+        let needle = searchText.trimmingCharacters(in: .whitespaces)
+        let visible = order.sorted(inCategory.filter {
+            filter.includes($0) && (needle.isEmpty || $0.name.localizedStandardContains(needle))
+        })
+
+        filterBar.setCounts(Dictionary(uniqueKeysWithValues: TorrentFilter.allCases.map { filter in
+            (filter, inCategory.count(where: filter.includes))
+        }))
+        statusButton.update(server: store.server, offline: isOffline)
+        updateSubtitle(visible: visible.count, total: all.count)
+        updateUnavailableState(isEmpty: visible.isEmpty)
+        apply(visible)
+        #if targetEnvironment(simulator)
+        followSimulatorRoute()
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    /// Opens the screen named by `ANVIL_ROUTE`, for screenshots. Never compiled into a device build.
+    private func followSimulatorRoute() {
+        let environment = ProcessInfo.processInfo.environment
+        guard store.hasLoaded, !followedRoute, let route = environment["ANVIL_ROUTE"] else { return }
+        followedRoute = true
+        let wanted = environment["ANVIL_TORRENT"] ?? ""
+        let torrent = store.torrents.values.first { $0.name.hasPrefix(wanted) }
+        Task { [self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            switch route {
+            case "add": showAdd(IncomingTorrent(urls: [URL(string: "magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a&dn=Cosmos+Laundromat")!]))
+            case "settings": showSettings()
+            case "detail", "files", "trackers":
+                guard let torrent else { return }
+                showDetail(of: torrent, animated: false)
+                if route == "files" { navigationController?.pushViewController(TorrentFilesViewController(store: store, hash: torrent.hash), animated: false) }
+                if route == "trackers" { navigationController?.pushViewController(TorrentTrackersViewController(store: store, hash: torrent.hash), animated: false) }
+            default: break
+            }
+        }
+    }
+    #endif
+
+    private func apply(_ visible: [Torrent]) {
+        guard !collectionView.visibleCells.contains(where: { $0.configurationState.isSwiped }) else { return }
+        let previous = dataSource.snapshot()
+        let existing = Set(previous.itemIdentifiers)
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(visible.map(\.hash))
+        snapshot.reconfigureItems(visible.filter { existing.contains($0.hash) && rendered[$0.hash] != $0 }.map(\.hash))
+        rendered = Dictionary(visible.map { ($0.hash, $0) }, uniquingKeysWith: { _, new in new })
+        dataSource.apply(snapshot, animatingDifferences: view.window != nil && !existing.isEmpty)
+    }
+
+    private var isOffline: Bool {
+        if case .offline = store.connection { return true }
+        return false
+    }
+
+    private func updateSubtitle(visible: Int, total: Int) {
+        guard #available(iOS 26.0, *) else { return }
+        var parts: [String] = []
+        if store.hasLoaded {
+            parts.append(visible == total ? "\(total) torrents" : "\(visible) of \(total)")
+            if let category { parts.append(category.isEmpty ? "No category" : category) }
+            if let free = store.server.freeSpace { parts.append("\(Formatters.byteCount(free)) free") }
+        }
+        navigationItem.subtitle = parts.joined(separator: " · ")
+    }
+
+    private func updateUnavailableState(isEmpty: Bool) {
+        let blocking = blockingState()
+        contentUnavailableConfiguration = blocking
+        filterBar.isHidden = blocking != nil
+        navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = blocking == nil }
+        if navigationController?.topViewController == self {
+            navigationController?.setToolbarHidden(blocking != nil, animated: false)
+        }
+        collectionView.backgroundView = blocking == nil && isEmpty ? UIContentUnavailableView(configuration: emptyState()) : nil
+    }
+
+    /// What covers the whole screen when there is no list to show: connecting, unreachable or signed out.
+    private func blockingState() -> UIContentUnavailableConfiguration? {
+        let host = store.api.session.baseURL.host() ?? "the server"
+        switch store.connection {
+        case .signedOut(let reason):
+            return problem("person.crop.circle.badge.exclamationmark", "Signed out", reason, retry: "Sign In") { [weak self] in
+                self?.changeServer()
+            }
+        case .offline(let reason) where !store.hasLoaded:
+            var configuration = problem("wifi.exclamationmark", "Can't reach \(host)", reason, retry: "Try Again") { [weak self] in
+                self?.store.refreshSoon()
+            }
+            configuration.secondaryButton = .plain()
+            configuration.secondaryButton.title = "Change Server"
+            configuration.secondaryButtonProperties.primaryAction = UIAction { [weak self] _ in self?.changeServer() }
+            return configuration
+        case .connecting where !store.hasLoaded:
+            var configuration = UIContentUnavailableConfiguration.loading()
+            configuration.text = "Connecting to \(host)"
+            return configuration
+        default:
+            return nil
+        }
+    }
+
+    private func problem(_ symbol: String, _ title: String, _ detail: String, retry: String, action: @escaping @MainActor () -> Void) -> UIContentUnavailableConfiguration {
+        var configuration = UIContentUnavailableConfiguration.empty()
+        configuration.image = UIImage(systemName: symbol)
+        configuration.text = title
+        configuration.secondaryText = detail
+        configuration.button = .filled()
+        configuration.button.title = retry
+        configuration.buttonProperties.primaryAction = UIAction { _ in action() }
+        return configuration
+    }
+
+    private func emptyState() -> UIContentUnavailableConfiguration {
+        if !searchText.isEmpty {
+            var configuration = UIContentUnavailableConfiguration.search()
+            configuration.secondaryText = "Nothing matches “\(searchText)”."
+            return configuration
+        }
+        var configuration = UIContentUnavailableConfiguration.empty()
+        let filter = filterBar.selected
+        configuration.image = UIImage(systemName: filter.symbol)
+        configuration.text = filter == .all ? "No torrents" : "Nothing \(filter.title.lowercased())"
+        if filter == .all && category == nil {
+            configuration.secondaryText = "Add a magnet link or a .torrent file to get started."
+            configuration.button = .filled()
+            configuration.button.title = "Add Torrent"
+            configuration.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.showAdd() }
+        }
+        return configuration
+    }
+
+    private func makeListMenu() -> UIMenu {
+        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.listMenuElements() ?? [])
+        }])
+    }
+
+    private func listMenuElements() -> [UIMenuElement] {
+        let keys = TorrentOrder.Key.allCases.map { key in
+            UIAction(title: key.title, state: key == order.key ? .on : .off) { [weak self] _ in
+                self?.reorder { $0.key = key }
+            }
+        }
+        let directions = [("Ascending", "arrow.up", false), ("Descending", "arrow.down", true)].map { title, symbol, descending in
+            UIAction(title: title, image: UIImage(systemName: symbol), state: order.descending == descending ? .on : .off) { [weak self] _ in
+                self?.reorder { $0.descending = descending }
+            }
+        }
+        var elements: [UIMenuElement] = [
+            UIMenu(title: "Sort by", options: .displayInline, children: keys),
+            UIMenu(options: .displayInline, children: directions),
+        ]
+        if !store.categories.isEmpty {
+            let choices: [String?] = [nil, ""] + store.categories
+            elements.append(UIMenu(title: "Category", image: UIImage(systemName: "tag"), children: choices.map { choice in
+                let title = choice.map { $0.isEmpty ? "No category" : $0 } ?? "All categories"
+                return UIAction(title: title, state: choice == category ? .on : .off) { [weak self] _ in
+                    self?.category = choice
+                    self?.render()
+                    self?.scrollToTop()
+                }
+            }))
+        }
+        return elements
+    }
+
+    private func reorder(_ change: (inout TorrentOrder) -> Void) {
+        change(&order)
+        order.remember()
+        render()
+        scrollToTop()
+    }
+
+    private func scrollToTop() {
+        collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
+    }
+
+    private func pullToRefresh() {
+        store.refreshSoon()
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            self?.collectionView.refreshControl?.endRefreshing()
+        }
+    }
+
+    private func toggleSpeedLimits() {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await api.requestVoid(.delete(hashes: [torrent.hash], deleteFiles: withFiles))
-                self.torrents.removeAll { $0.hash == torrent.hash }
-                self.torrentsByHash.removeValue(forKey: torrent.hash)
-                applySnapshot(animating: true)
-                refreshFilterCounts()
+                try await store.perform(.toggleAlternativeSpeedLimits)
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             } catch {
-                log.error("Delete failed: \(error)")
                 presentError(error)
             }
         }
     }
 
-    private func presentError(_ error: Error) {
-        let alert = UIAlertController(title: "Error", message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true)
+    private func showSettings() {
+        present(UINavigationController(rootViewController: SettingsViewController(store: store)), animated: true)
     }
 
-    private func makeSortMenu() -> UIMenu {
-        let fieldActions = SortKey.allCases.map { key in
-            UIAction(
-                title: key.title,
-                image: UIImage(systemName: key.symbol),
-                state: key == currentSort ? .on : .off
-            ) { [weak self] _ in
-                guard let self else { return }
-                currentSort = key
-                key.persist()
-                sortButton.menu = makeSortMenu()
-                Task { await self.refresh(force: true) }
-            }
-        }
-        let fieldsMenu = UIMenu(title: "Sort by", options: .displayInline, children: fieldActions)
+    func showAdd(_ incoming: IncomingTorrent? = nil) {
+        present(UINavigationController(rootViewController: AddTorrentViewController(store: store, incoming: incoming)), animated: true)
+    }
 
-        let directionAction = UIAction(
-            title: sortReverse ? "Descending" : "Ascending",
-            image: UIImage(systemName: sortReverse ? "arrow.down" : "arrow.up"),
-            state: sortReverse ? .on : .off
-        ) { [weak self] _ in
-            guard let self else { return }
-            sortReverse.toggle()
-            SortKey.persistReverse(sortReverse)
-            sortButton.menu = makeSortMenu()
-            Task { await self.refresh(force: true) }
-        }
-        let directionMenu = UIMenu(title: "", options: .displayInline, children: [directionAction])
+    func showDetail(of torrent: Torrent, animated: Bool = true) {
+        navigationController?.pushViewController(TorrentDetailViewController(store: store, torrent: torrent), animated: animated)
+    }
 
-        return UIMenu(title: "", children: [fieldsMenu, directionMenu])
+    private func changeServer() {
+        (view.window?.windowScene?.delegate as? SceneDelegate)?.signOut()
+    }
+
+    private func torrent(at indexPath: IndexPath) -> Torrent? {
+        dataSource.itemIdentifier(for: indexPath).flatMap { store.torrents[$0] }
+    }
+
+    private func leadingSwipe(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let torrent = torrent(at: indexPath) else { return nil }
+        let stopped = torrent.state.isStopped
+        let action = UIContextualAction(style: .normal, title: stopped ? "Start" : "Stop") { [weak self] _, _, completion in
+            completion(true)
+            self?.actions.toggle(torrent)
+        }
+        action.image = UIImage(systemName: stopped ? "play.fill" : "pause.fill")
+        action.backgroundColor = stopped ? Theme.uploadColor : Theme.checkingColor
+        return UISwipeActionsConfiguration(actions: [action])
+    }
+
+    private func trailingSwipe(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let torrent = torrent(at: indexPath) else { return nil }
+        let action = UIContextualAction(style: .normal, title: "Delete") { [weak self] _, source, completion in
+            completion(true)
+            self?.actions.confirmDelete(torrent, from: self?.collectionView.cellForItem(at: indexPath) ?? source)
+        }
+        action.image = UIImage(systemName: "trash.fill")
+        action.backgroundColor = Theme.errorColor
+        let configuration = UISwipeActionsConfiguration(actions: [action])
+        configuration.performsFirstActionWithFullSwipe = false
+        return configuration
     }
 }
 
-
 extension TorrentsViewController: UICollectionViewDelegate {
-    func collectionView(_ cv: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        cv.deselectItem(at: indexPath, animated: true)
-        guard let torrent = torrent(at: indexPath) else { return }
-        let detail = TorrentDetailViewController(api: api, torrent: torrent)
-        navigationController?.pushViewController(detail, animated: true)
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: true)
+        if let torrent = torrent(at: indexPath) { showDetail(of: torrent) }
     }
 
-    func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let torrent = torrent(at: indexPath) else { return nil }
-        let state = TorrentState.parse(torrent.state)
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let indexPath = indexPaths.first, let torrent = torrent(at: indexPath) else { return nil }
         return UIContextMenuConfiguration(identifier: torrent.hash as NSString, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
-            let toggle = UIAction(
-                title: state.isStopped ? "Start" : "Stop",
-                image: UIImage(systemName: state.isStopped ? "play.fill" : "pause.fill")
-            ) { [weak self] _ in Task { await self?.toggle(torrent: torrent) } }
-            let recheck = UIAction(title: "Force recheck", image: UIImage(systemName: "checkmark.shield")) { [weak self] _ in
-                Task { try? await self?.api.requestVoid(.recheck(hashes: [torrent.hash])) }
-            }
-            let reannounce = UIAction(title: "Reannounce", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { [weak self] _ in
-                Task { try? await self?.api.requestVoid(.reannounce(hashes: [torrent.hash])) }
-            }
-            let copyMagnet = UIAction(title: "Copy magnet link", image: UIImage(systemName: "link")) { _ in
-                UIPasteboard.general.string = torrent.magnetUri
-            }
-            let delete = UIAction(title: "Delete…", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                self?.confirmDelete(torrent: torrent)
-            }
-            return UIMenu(children: [toggle, recheck, reannounce, copyMagnet, delete])
+            return actions.menu(for: torrent, source: collectionView.cellForItem(at: indexPath) ?? collectionView)
         }
     }
 }
 
 extension TorrentsViewController: UISearchResultsUpdating {
     func updateSearchResults(for searchController: UISearchController) {
-        searchText = searchController.searchBar.text ?? ""
-        applySnapshot(animating: false)
-    }
-}
-
-final class EmptyStateView: UIView {
-    private let icon = UIImageView()
-    private let titleLabel = UILabel()
-    private let detailLabel = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 56, weight: .light)
-        icon.tintColor = .tertiaryLabel
-        icon.contentMode = .scaleAspectFit
-
-        titleLabel.font = .systemFont(ofSize: 18, weight: .semibold)
-        titleLabel.textColor = .secondaryLabel
-        titleLabel.textAlignment = .center
-
-        detailLabel.font = .systemFont(ofSize: 14, weight: .regular)
-        detailLabel.textColor = .tertiaryLabel
-        detailLabel.textAlignment = .center
-        detailLabel.numberOfLines = 0
-
-        let stack = UIStackView(arrangedSubviews: [icon, titleLabel, detailLabel])
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.alignment = .center
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(filter: TorrentFilter, searchText: String) {
-        if !searchText.isEmpty {
-            icon.image = UIImage(systemName: "magnifyingglass")
-            titleLabel.text = "No matches"
-            detailLabel.text = "Nothing matches \"\(searchText)\""
-        } else {
-            icon.image = UIImage(systemName: filter.symbol)
-            switch filter {
-            case .all:
-                titleLabel.text = "No torrents"
-                detailLabel.text = "Add one from the Add tab to get started."
-            case .downloading:
-                titleLabel.text = "Nothing downloading"
-                detailLabel.text = "All downloads are complete or paused."
-            case .seeding:
-                titleLabel.text = "Nothing seeding"
-                detailLabel.text = "No active uploads right now."
-            case .completed:
-                titleLabel.text = "No completed torrents"
-                detailLabel.text = "Finished downloads will appear here."
-            case .stopped:
-                titleLabel.text = "No paused torrents"
-                detailLabel.text = "Everything is running."
-            case .errored:
-                titleLabel.text = "No errors"
-                detailLabel.text = "Nothing went wrong. Yet."
-            }
-        }
+        let text = searchController.searchBar.text ?? ""
+        guard text != searchText else { return }
+        searchText = text
+        render()
     }
 }

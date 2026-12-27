@@ -1,26 +1,35 @@
 import UIKit
-import os
 
 final class SettingsViewController: UIViewController {
-    private let api: APIClient
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Section, Row>!
-    private let log = Logger(subsystem: "com.guitaripod.anvil", category: "settings")
+    private enum Section: Int, CaseIterable {
+        case server, session, allTime, app, signOut
 
-    private enum Section: Hashable { case server, app, danger }
-
-    private struct Row: Hashable {
-        let title: String
-        let value: String?
-        let symbol: String
-        let tint: UIColor?
-        let action: Identifier?
-
-        enum Identifier: String, Hashable { case version, logout, copyURL, freeSpace, dhtNodes }
+        var header: String? {
+            switch self {
+            case .server: return "Server"
+            case .session: return "This session"
+            case .allTime: return "All time"
+            case .app: return "Anvil"
+            case .signOut: return nil
+            }
+        }
     }
 
-    init(api: APIClient) {
-        self.api = api
+    private enum Item: Hashable {
+        case address, username, status, version, apiVersion
+        case sessionDownloaded, sessionUploaded, connections, dhtNodes, freeSpace
+        case totalDownloaded, totalUploaded, ratio
+        case shareLog, appVersion, signOut
+    }
+
+    private let store: TorrentStore
+    private var collectionView: UICollectionView!
+    private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
+    private var version: String?
+    private var apiVersion: String?
+
+    init(store: TorrentStore) {
+        self.store = store
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -31,99 +40,160 @@ final class SettingsViewController: UIViewController {
         super.viewDidLoad()
         title = "Settings"
         view.backgroundColor = .systemGroupedBackground
-        navigationController?.navigationBar.prefersLargeTitles = true
-        navigationItem.largeTitleDisplayMode = .always
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        configureList()
+        observeChanges { [weak self] in self?.render() }
+        loadVersions()
+    }
 
-        var listConfig = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        listConfig.headerMode = .none
-        let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+    private func configureList() {
+        var list = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
+        list.headerMode = .supplementary
+        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: list))
+        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.delegate = self
-        collectionView.backgroundColor = .systemGroupedBackground
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collectionView)
-        NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
 
-        let registration = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { cell, _, row in
-            var content = cell.defaultContentConfiguration()
-            content.text = row.title
-            content.secondaryText = row.value
-            content.image = UIImage(systemName: row.symbol)
-            content.imageProperties.tintColor = row.tint ?? Theme.accent
-            cell.contentConfiguration = content
-            cell.accessories = row.action == nil ? [] : [.disclosureIndicator()]
+        let row = UICollectionView.CellRegistration<UICollectionViewListCell, Item> { [weak self] cell, _, item in
+            self?.configure(cell, for: item)
         }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, indexPath, row in
-            cv.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: row)
+        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { view, _, indexPath in
+            var content = UIListContentConfiguration.groupedHeader()
+            content.text = Section(rawValue: indexPath.section)?.header
+            view.contentConfiguration = content
         }
-
-        applyBaseSnapshot()
-        Task { await loadAppInfo() }
+        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { view, indexPath, item in
+            view.dequeueConfiguredReusableCell(using: row, for: indexPath, item: item)
+        }
+        dataSource.supplementaryViewProvider = { view, _, indexPath in
+            view.dequeueConfiguredReusableSupplementary(using: header, for: indexPath)
+        }
     }
 
-    private func applyBaseSnapshot(version: String? = nil, freeSpace: Int64? = nil, dhtNodes: Int? = nil) {
-        var snap = NSDiffableDataSourceSnapshot<Section, Row>()
-        snap.appendSections([.server, .app, .danger])
-        snap.appendItems([
-            Row(title: api.session.baseURL.host ?? "—", value: api.session.baseURL.absoluteString, symbol: "globe", tint: Theme.accent, action: .copyURL),
-            Row(title: "Username", value: api.session.username, symbol: "person.fill", tint: Theme.accent, action: nil),
-        ], toSection: .server)
-        snap.appendItems([
-            Row(title: "qBittorrent", value: version ?? "—", symbol: "shippingbox.fill", tint: .systemBlue, action: nil),
-            Row(title: "Free space", value: freeSpace.map(Formatters.byteCount) ?? "—", symbol: "internaldrive", tint: .systemGreen, action: nil),
-            Row(title: "DHT nodes", value: dhtNodes.map(String.init) ?? "—", symbol: "point.3.connected.trianglepath.dotted", tint: .systemPurple, action: nil),
-        ], toSection: .app)
-        snap.appendItems([
-            Row(title: "Sign out", value: nil, symbol: "rectangle.portrait.and.arrow.right", tint: .systemRed, action: .logout),
-        ], toSection: .danger)
-        dataSource.apply(snap, animatingDifferences: false)
+    private func configure(_ cell: UICollectionViewListCell, for item: Item) {
+        var content = UIListContentConfiguration.valueCell()
+        cell.accessories = []
+        let (title, value) = text(for: item)
+        content.text = title
+        content.secondaryText = value
+        switch item {
+        case .shareLog:
+            content = .cell()
+            content.text = title
+            content.textProperties.color = .tintColor
+        case .signOut:
+            content = .cell()
+            content.text = title
+            content.textProperties.color = .systemRed
+            content.textProperties.alignment = .center
+        default:
+            break
+        }
+        cell.contentConfiguration = content
     }
 
-    private func loadAppInfo() async {
-        async let version: String? = try? await api.requestString(.version)
-        do {
-            let info: TransferInfo = try await api.request(.transferInfo)
-            let v = await version
-            applyBaseSnapshot(version: v?.trimmingCharacters(in: .whitespacesAndNewlines), freeSpace: nil, dhtNodes: info.dhtNodes)
-        } catch {
-            log.error("Loading app info failed: \(error)")
+    private func text(for item: Item) -> (String, String?) {
+        let server = store.server
+        let dash = "—"
+        switch item {
+        case .address: return ("Address", store.api.session.baseURL.absoluteString)
+        case .username: return ("Username", store.api.session.username)
+        case .status: return ("Status", statusText)
+        case .version: return ("qBittorrent", version ?? dash)
+        case .apiVersion: return ("Web API", apiVersion ?? dash)
+        case .sessionDownloaded: return ("Downloaded", Formatters.byteCount(server.sessionDownloaded))
+        case .sessionUploaded: return ("Uploaded", Formatters.byteCount(server.sessionUploaded))
+        case .connections: return ("Peer connections", server.peerConnections.map(String.init) ?? dash)
+        case .dhtNodes: return ("DHT nodes", "\(server.dhtNodes)")
+        case .freeSpace: return ("Free space", server.freeSpace.map(Formatters.byteCount) ?? dash)
+        case .totalDownloaded: return ("Downloaded", server.allTimeDownloaded.map(Formatters.byteCount) ?? dash)
+        case .totalUploaded: return ("Uploaded", server.allTimeUploaded.map(Formatters.byteCount) ?? dash)
+        case .ratio: return ("Ratio", server.globalRatio ?? dash)
+        case .shareLog: return ("Share diagnostics log", nil)
+        case .appVersion: return ("Version", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        case .signOut: return ("Sign Out", nil)
         }
+    }
+
+    private var statusText: String {
+        switch store.connection {
+        case .connecting: return "Connecting"
+        case .offline: return "Offline"
+        case .signedOut: return "Signed out"
+        case .online:
+            switch store.server.connectionStatus {
+            case "firewalled": return "Firewalled"
+            case "disconnected": return "Not connected to peers"
+            default: return "Connected"
+            }
+        }
+    }
+
+    private func render() {
+        var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+        snapshot.appendSections(Section.allCases)
+        var server: [Item] = [.address, .status, .version, .apiVersion]
+        if !store.api.session.username.isEmpty { server.insert(.username, at: 1) }
+        snapshot.appendItems(server, toSection: .server)
+        snapshot.appendItems([.sessionDownloaded, .sessionUploaded, .connections, .dhtNodes, .freeSpace], toSection: .session)
+        snapshot.appendItems([.totalDownloaded, .totalUploaded, .ratio], toSection: .allTime)
+        snapshot.appendItems([.shareLog, .appVersion], toSection: .app)
+        snapshot.appendItems([.signOut], toSection: .signOut)
+        _ = (store.server, store.connection)
+        let existing = Set(dataSource.snapshot().itemIdentifiers)
+        snapshot.reconfigureItems(snapshot.itemIdentifiers.filter(existing.contains))
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    private func loadVersions() {
+        Task { [weak self] in
+            guard let self else { return }
+            version = try? await store.api.string(.version)
+            apiVersion = try? await store.api.string(.apiVersion)
+            render()
+        }
+    }
+
+    private func shareLog(from source: UIView) {
+        let sheet = UIActivityViewController(activityItems: AppLogger.fileURLs, applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceItem = source
+        present(sheet, animated: true)
+    }
+
+    private func confirmSignOut(from source: UIView) {
+        let alert = UIAlertController(title: "Sign out?", message: "You'll need your server address and password to sign in again.", preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: "Sign Out", style: .destructive) { [weak self] _ in
+            (self?.view.window?.windowScene?.delegate as? SceneDelegate)?.signOut()
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.popoverPresentationController?.sourceItem = source
+        present(alert, animated: true)
     }
 }
 
 extension SettingsViewController: UICollectionViewDelegate {
-    func collectionView(_ cv: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        cv.deselectItem(at: indexPath, animated: true)
-        guard let row = dataSource.itemIdentifier(for: indexPath), let action = row.action else { return }
-        switch action {
-        case .logout:
-            confirmSignOut()
-        case .copyURL:
-            UIPasteboard.general.string = api.session.baseURL.absoluteString
-            let toast = ToastView(text: "URL copied", symbol: "checkmark.circle.fill")
-            toast.show(in: view)
-        default:
-            break
+    func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+        switch dataSource.itemIdentifier(for: indexPath) {
+        case .address, .shareLog, .signOut: return true
+        default: return false
         }
     }
 
-    private func confirmSignOut() {
-        let alert = UIAlertController(title: "Sign out?", message: "You'll need to re-enter your server credentials.", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Sign out", style: .destructive) { [weak self] _ in
-            self?.signOut()
-        })
-        present(alert, animated: true)
-    }
-
-    private func signOut() {
-        ServerBootstrap.clear()
-        guard let scene = view.window?.windowScene?.delegate as? SceneDelegate else { return }
-        scene.reconfigureRoot()
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: true)
+        let source = collectionView.cellForItem(at: indexPath) ?? collectionView
+        switch dataSource.itemIdentifier(for: indexPath) {
+        case .address:
+            UIPasteboard.general.string = store.api.session.baseURL.absoluteString
+            ToastView.show("Address copied", in: view)
+        case .shareLog:
+            shareLog(from: source)
+        case .signOut:
+            confirmSignOut(from: source)
+        default:
+            break
+        }
     }
 }

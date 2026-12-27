@@ -1,124 +1,142 @@
 import Foundation
-import os
 
-enum APIError: Error, LocalizedError, Sendable {
+enum APIError: Error, LocalizedError, Equatable, Sendable {
     case invalidURL
-    case httpError(statusCode: Int, message: String)
-    case decodingError(String)
-    case noServerConfigured
-    case loginFailed(String)
-    case unauthorized
+    case unreachable(String)
+    case badCredentials
+    case banned
+    case http(status: Int, message: String)
+    case unreadableResponse
+    case rejected(String)
 
     var errorDescription: String? {
         switch self {
-        case .invalidURL: return "Invalid URL"
-        case .httpError(let code, let message): return "HTTP \(code): \(message)"
-        case .decodingError(let detail): return "Decode failed: \(detail)"
-        case .noServerConfigured: return "No server configured"
-        case .loginFailed(let detail): return "Login failed: \(detail)"
-        case .unauthorized: return "Session expired"
+        case .invalidURL: return "That server address isn't valid."
+        case .unreachable(let reason): return reason
+        case .badCredentials: return "The server didn't accept that username and password."
+        case .banned: return "The server has blocked this device after too many failed sign-ins. Try again later."
+        case .http(let status, let message): return message.isEmpty ? "The server answered with HTTP \(status)." : message
+        case .unreadableResponse: return "That doesn't look like a qBittorrent Web UI."
+        case .rejected(let reason): return reason
         }
     }
 }
 
+/// Talks to one qBittorrent server, signing in only when the server asks for it.
 actor APIClient {
     nonisolated let session: ServerSession
     private let urlSession: URLSession
-    private let decoder: JSONDecoder
-    private var hasLoggedIn = false
-    private let log = Logger(subsystem: "com.guitaripod.anvil", category: "api")
+    private var signIn: Task<Void, Error>?
+    private var credentialsRejected = false
 
     init(session: ServerSession) {
         self.session = session
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieAcceptPolicy = .always
-        config.httpShouldSetCookies = true
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        self.urlSession = URLSession(configuration: config)
-        self.decoder = JSONDecoder()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 60
+        configuration.waitsForConnectivity = false
+        urlSession = URLSession(configuration: configuration)
     }
 
-    func login() async throws {
-        let endpoint = QBitEndpoint.login(username: session.username, password: session.password)
-        let request = try endpoint.urlRequest(baseURL: session.baseURL)
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.invalidURL
+    @discardableResult
+    func send(_ request: QBitRequest) async throws -> Data {
+        var (data, status) = try await perform(request)
+        if status == 403 {
+            try await authenticate()
+            (data, status) = try await perform(request)
         }
-        let body = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard (200...299).contains(http.statusCode) else {
-            if http.statusCode == 403 {
-                throw APIError.loginFailed("User banned or IP blocked. Try again later.")
-            }
-            throw APIError.loginFailed("HTTP \(http.statusCode): \(body)")
-        }
-        if body.range(of: "fail", options: .caseInsensitive) != nil {
-            throw APIError.loginFailed("Invalid username or password")
-        }
-        hasLoggedIn = true
-    }
-
-    func ensureLoggedIn() async throws {
-        guard !hasLoggedIn else { return }
-        try await login()
-    }
-
-    func request<T: Decodable & Sendable>(_ endpoint: QBitEndpoint) async throws -> T {
-        let data = try await rawRequest(endpoint)
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            let preview = String(data: data.prefix(500), encoding: .utf8) ?? "non-utf8"
-            log.error("Decode \(T.self) failed: \(error)\nBody: \(preview)")
-            throw APIError.decodingError("\(error)")
-        }
-    }
-
-    func requestVoid(_ endpoint: QBitEndpoint) async throws {
-        _ = try await rawRequest(endpoint)
-    }
-
-    func requestString(_ endpoint: QBitEndpoint) async throws -> String {
-        let data = try await rawRequest(endpoint)
-        return String(data: data, encoding: .utf8) ?? ""
-    }
-
-    private func rawRequest(_ endpoint: QBitEndpoint, isRetry: Bool = false) async throws -> Data {
-        try await ensureLoggedIn()
-        let urlRequest = try endpoint.urlRequest(baseURL: session.baseURL)
-        let (data, response) = try await urlSession.data(for: urlRequest)
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.invalidURL
-        }
-        if http.statusCode == 403 && !isRetry {
-            hasLoggedIn = false
-            try await login()
-            return try await rawRequest(endpoint, isRetry: true)
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw APIError.httpError(statusCode: http.statusCode, message: body)
+        guard (200...299).contains(status) else {
+            throw APIError.http(status: status, message: Self.text(data))
         }
         return data
     }
 
-    nonisolated static func probe(baseURL: URL) async -> Bool {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 8
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/v2/app/version"))
-        request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Referer")
+    func decode<Value: Decodable & Sendable>(_ type: Value.Type, from request: QBitRequest) async throws -> Value {
+        let data = try await send(request)
         do {
-            let (_, response) = try await session.data(for: request)
-            if let http = response as? HTTPURLResponse {
-                return http.statusCode < 500
-            }
-            return false
+            return try JSONDecoder().decode(type, from: data)
         } catch {
-            return false
+            AppLogger.error("Decoding \(type) from \(request.path) failed: \(error)", .network)
+            throw APIError.unreadableResponse
+        }
+    }
+
+    func string(_ request: QBitRequest) async throws -> String {
+        Self.text(try await send(request))
+    }
+
+    /// Signs in once however many requests are waiting, and never retries rejected credentials, which would get the device banned.
+    private func authenticate() async throws {
+        if credentialsRejected { throw APIError.badCredentials }
+        if let signIn { return try await signIn.value }
+        let task = Task { try await performSignIn() }
+        signIn = task
+        defer { signIn = nil }
+        do {
+            try await task.value
+        } catch APIError.badCredentials {
+            credentialsRejected = true
+            throw APIError.badCredentials
+        }
+    }
+
+    private func performSignIn() async throws {
+        guard !session.password.isEmpty else { throw APIError.badCredentials }
+        let (data, status) = try await perform(.login(username: session.username, password: session.password))
+        if status == 401 { throw APIError.badCredentials }
+        if status == 403 { throw APIError.banned }
+        guard (200...299).contains(status) else {
+            throw APIError.http(status: status, message: Self.text(data))
+        }
+        if Self.text(data).hasPrefix("Fails") { throw APIError.badCredentials }
+        AppLogger.info("Signed in", .network)
+    }
+
+    private func perform(_ request: QBitRequest) async throws -> (Data, Int) {
+        let urlRequest = try request.urlRequest(baseURL: session.baseURL)
+        do {
+            let (data, response) = try await urlSession.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else { throw APIError.unreadableResponse }
+            return (data, http.statusCode)
+        } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
+            throw APIError.unreachable(error.localizedDescription)
+        }
+    }
+
+    private static func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension APIClient {
+    /// Adds torrents and reports how many the server took.
+    func add(_ submission: AddSubmission) async throws -> Int {
+        let requested = submission.links.count + submission.attachments.count
+        let data: Data
+        do {
+            data = try await send(.add(submission))
+        } catch APIError.http(let status, _) where status == 409 {
+            throw APIError.rejected("qBittorrent didn't add it. It may already be in the list.")
+        } catch APIError.http(let status, _) where status == 415 {
+            throw APIError.rejected("That file isn't a valid torrent.")
+        }
+        if let summary = try? JSONDecoder().decode(AddSummary.self, from: data) {
+            return summary.successCount + summary.pendingCount
+        }
+        if Self.text(data).hasPrefix("Fails") {
+            throw APIError.rejected("qBittorrent didn't add it. It may already be in the list.")
+        }
+        return requested
+    }
+
+    private struct AddSummary: Decodable {
+        let successCount: Int
+        let pendingCount: Int
+
+        enum CodingKeys: String, CodingKey {
+            case successCount = "success_count"
+            case pendingCount = "pending_count"
         }
     }
 }

@@ -1,157 +1,129 @@
 import Foundation
 
-struct Torrent: Decodable, Sendable, Hashable, Identifiable {
+struct Torrent: Sendable, Hashable, Identifiable {
     let hash: String
     let name: String
     let size: Int64
-    let totalSize: Int64
     let progress: Double
     let dlspeed: Int64
     let upspeed: Int64
-    let priority: Int
     let numSeeds: Int
     let numComplete: Int
     let numLeechs: Int
     let numIncomplete: Int
     let ratio: Double
     let eta: Int64
-    let state: String
+    let state: TorrentState
     let category: String
-    let tags: String
     let addedOn: Int64
     let completionOn: Int64
     let downloaded: Int64
     let uploaded: Int64
-    let amountLeft: Int64
     let savePath: String
-    let contentPath: String
     let magnetUri: String
-    let availability: Double
     let timeActive: Int64
-    let trackersCount: Int
-    let seenComplete: Int64
     let lastActivity: Int64
     let forceStart: Bool
-    let autoTmm: Bool
-    let isPrivate: Bool?
+    let isPrivate: Bool
+    let piecesHave: Int?
+    let piecesNum: Int?
+    let pieceSize: Int64?
+    let comment: String
+    let trackersCount: Int?
 
     var id: String { hash }
+    var isComplete: Bool { progress >= 1 }
+    var isActive: Bool { dlspeed > 0 || upspeed > 0 }
+}
 
-    enum CodingKeys: String, CodingKey {
-        case hash, name, size, progress, dlspeed, upspeed, priority
-        case totalSize = "total_size"
+extension Torrent: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case hash, name, size, progress, dlspeed, upspeed, ratio, eta, state, category, downloaded, uploaded, comment
         case numSeeds = "num_seeds"
         case numComplete = "num_complete"
         case numLeechs = "num_leechs"
         case numIncomplete = "num_incomplete"
-        case ratio, eta, state, category, tags, downloaded, uploaded, availability
         case addedOn = "added_on"
         case completionOn = "completion_on"
-        case amountLeft = "amount_left"
         case savePath = "save_path"
-        case contentPath = "content_path"
         case magnetUri = "magnet_uri"
         case timeActive = "time_active"
-        case trackersCount = "trackers_count"
-        case seenComplete = "seen_complete"
         case lastActivity = "last_activity"
         case forceStart = "force_start"
-        case autoTmm = "auto_tmm"
         case isPrivate = "private"
-    }
-}
-
-struct TransferInfo: Decodable, Sendable, Hashable {
-    let connectionStatus: String
-    let dhtNodes: Int
-    let dlInfoData: Int64
-    let dlInfoSpeed: Int64
-    let dlRateLimit: Int64
-    let upInfoData: Int64
-    let upInfoSpeed: Int64
-    let upRateLimit: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case connectionStatus = "connection_status"
-        case dhtNodes = "dht_nodes"
-        case dlInfoData = "dl_info_data"
-        case dlInfoSpeed = "dl_info_speed"
-        case dlRateLimit = "dl_rate_limit"
-        case upInfoData = "up_info_data"
-        case upInfoSpeed = "up_info_speed"
-        case upRateLimit = "up_rate_limit"
-    }
-}
-
-struct TorrentProperties: Decodable, Sendable, Hashable {
-    let additionDate: Int64
-    let completionDate: Int64
-    let creationDate: Int64
-    let createdBy: String
-    let comment: String
-    let pieceSize: Int64
-    let piecesHave: Int
-    let piecesNum: Int
-    let totalSize: Int64
-    let totalDownloaded: Int64
-    let totalUploaded: Int64
-    let totalDownloadedSession: Int64
-    let totalUploadedSession: Int64
-    let totalWasted: Int64
-    let dlSpeedAvg: Int64
-    let upSpeedAvg: Int64
-    let dlSpeed: Int64
-    let upSpeed: Int64
-    let shareRatio: Double
-    let timeElapsed: Int64
-    let seedingTime: Int64
-    let nbConnections: Int
-    let nbConnectionsLimit: Int
-    let seeds: Int
-    let seedsTotal: Int
-    let peers: Int
-    let peersTotal: Int
-    let savePath: String
-    let downloadPath: String
-    let lastSeen: Int64
-    let reannounce: Int64
-    let eta: Int64
-    let isPrivate: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case additionDate = "addition_date"
-        case completionDate = "completion_date"
-        case creationDate = "creation_date"
-        case createdBy = "created_by"
-        case comment
-        case pieceSize = "piece_size"
         case piecesHave = "pieces_have"
         case piecesNum = "pieces_num"
-        case totalSize = "total_size"
-        case totalDownloaded = "total_downloaded"
-        case totalUploaded = "total_uploaded"
-        case totalDownloadedSession = "total_downloaded_session"
-        case totalUploadedSession = "total_uploaded_session"
-        case totalWasted = "total_wasted"
-        case dlSpeedAvg = "dl_speed_avg"
-        case upSpeedAvg = "up_speed_avg"
-        case dlSpeed = "dl_speed"
-        case upSpeed = "up_speed"
-        case shareRatio = "share_ratio"
-        case timeElapsed = "time_elapsed"
-        case seedingTime = "seeding_time"
-        case nbConnections = "nb_connections"
-        case nbConnectionsLimit = "nb_connections_limit"
-        case seeds
-        case seedsTotal = "seeds_total"
-        case peers
-        case peersTotal = "peers_total"
-        case savePath = "save_path"
-        case downloadPath = "download_path"
-        case lastSeen = "last_seen"
-        case reannounce
-        case eta
-        case isPrivate = "is_private"
+        case pieceSize = "piece_size"
+        case trackersCount = "trackers_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func read<Value: Decodable>(_ key: CodingKeys, or fallback: Value) -> Value {
+            (try? values.decodeIfPresent(Value.self, forKey: key)) ?? fallback
+        }
+        hash = try values.decode(String.self, forKey: .hash)
+        name = read(.name, or: "")
+        size = read(.size, or: 0)
+        progress = read(.progress, or: 0)
+        dlspeed = read(.dlspeed, or: 0)
+        upspeed = read(.upspeed, or: 0)
+        numSeeds = read(.numSeeds, or: 0)
+        numComplete = read(.numComplete, or: 0)
+        numLeechs = read(.numLeechs, or: 0)
+        numIncomplete = read(.numIncomplete, or: 0)
+        ratio = read(.ratio, or: 0)
+        eta = read(.eta, or: 8_640_000)
+        state = TorrentState(rawValue: read(.state, or: "")) ?? .unknown
+        category = read(.category, or: "")
+        addedOn = read(.addedOn, or: 0)
+        completionOn = read(.completionOn, or: 0)
+        downloaded = read(.downloaded, or: 0)
+        uploaded = read(.uploaded, or: 0)
+        savePath = read(.savePath, or: "")
+        magnetUri = read(.magnetUri, or: "")
+        timeActive = read(.timeActive, or: 0)
+        lastActivity = read(.lastActivity, or: 0)
+        forceStart = read(.forceStart, or: false)
+        isPrivate = read(.isPrivate, or: false)
+        piecesHave = read(.piecesHave, or: nil)
+        piecesNum = read(.piecesNum, or: nil)
+        pieceSize = read(.pieceSize, or: nil)
+        comment = read(.comment, or: "")
+        trackersCount = read(.trackersCount, or: nil)
+    }
+}
+
+struct ServerState: Sendable, Equatable {
+    var downloadSpeed: Int64 = 0
+    var uploadSpeed: Int64 = 0
+    var sessionDownloaded: Int64 = 0
+    var sessionUploaded: Int64 = 0
+    var allTimeDownloaded: Int64?
+    var allTimeUploaded: Int64?
+    var freeSpace: Int64?
+    var globalRatio: String?
+    var dhtNodes = 0
+    var peerConnections: Int?
+    var connectionStatus = ""
+    var usesAlternativeSpeedLimits = false
+
+    init() {}
+
+    init(raw: [String: Any]) {
+        func number(_ key: String) -> Int64? { (raw[key] as? NSNumber)?.int64Value }
+        downloadSpeed = number("dl_info_speed") ?? 0
+        uploadSpeed = number("up_info_speed") ?? 0
+        sessionDownloaded = number("dl_info_data") ?? 0
+        sessionUploaded = number("up_info_data") ?? 0
+        allTimeDownloaded = number("alltime_dl")
+        allTimeUploaded = number("alltime_ul")
+        freeSpace = number("free_space_on_disk")
+        globalRatio = raw["global_ratio"] as? String
+        dhtNodes = Int(number("dht_nodes") ?? 0)
+        peerConnections = number("total_peer_connections").map(Int.init)
+        connectionStatus = raw["connection_status"] as? String ?? ""
+        usesAlternativeSpeedLimits = raw["use_alt_speed_limits"] as? Bool ?? false
     }
 }
 
@@ -161,67 +133,39 @@ struct TorrentFile: Decodable, Sendable, Hashable {
     let size: Int64
     let progress: Double
     let priority: Int
-    let isSeed: Bool?
-    let availability: Double
-    let pieceRange: [Int]?
-
-    enum CodingKeys: String, CodingKey {
-        case index, name, size, progress, priority, availability
-        case isSeed = "is_seed"
-        case pieceRange = "piece_range"
-    }
 }
 
 struct Tracker: Decodable, Sendable, Hashable {
     let url: String
     let status: Int
-    let tier: Int
-    let numPeers: Int
     let numSeeds: Int
     let numLeeches: Int
     let numDownloaded: Int
     let msg: String
 
     enum CodingKeys: String, CodingKey {
-        case url, status, tier, msg
-        case numPeers = "num_peers"
+        case url, status, msg
         case numSeeds = "num_seeds"
         case numLeeches = "num_leeches"
         case numDownloaded = "num_downloaded"
     }
+
+    var isPeerSource: Bool { url.hasPrefix("**") }
 }
 
-enum TorrentState: Sendable {
+struct ServerPreferences: Decodable, Sendable {
+    let savePath: String
+
+    enum CodingKeys: String, CodingKey {
+        case savePath = "save_path"
+    }
+}
+
+enum TorrentState: String, Sendable {
     case error, missingFiles
     case uploading, stalledUP, queuedUP, checkingUP, forcedUP, pausedUP, stoppedUP
-    case downloading, metaDL, stalledDL, queuedDL, checkingDL, forcedDL, pausedDL, stoppedDL, allocating
+    case downloading, metaDL, forcedMetaDL, stalledDL, queuedDL, checkingDL, forcedDL, pausedDL, stoppedDL, allocating
     case checkingResumeData, moving, unknown
-
-    static func parse(_ raw: String) -> TorrentState {
-        switch raw {
-        case "error": return .error
-        case "missingFiles": return .missingFiles
-        case "uploading": return .uploading
-        case "stalledUP": return .stalledUP
-        case "queuedUP": return .queuedUP
-        case "checkingUP": return .checkingUP
-        case "forcedUP": return .forcedUP
-        case "pausedUP": return .pausedUP
-        case "stoppedUP": return .stoppedUP
-        case "downloading": return .downloading
-        case "metaDL": return .metaDL
-        case "stalledDL": return .stalledDL
-        case "queuedDL": return .queuedDL
-        case "checkingDL": return .checkingDL
-        case "forcedDL": return .forcedDL
-        case "pausedDL": return .pausedDL
-        case "stoppedDL": return .stoppedDL
-        case "allocating": return .allocating
-        case "checkingResumeData": return .checkingResumeData
-        case "moving": return .moving
-        default: return .unknown
-        }
-    }
 
     var isStopped: Bool {
         switch self {
@@ -232,14 +176,14 @@ enum TorrentState: Sendable {
 
     var isDownloading: Bool {
         switch self {
-        case .downloading, .metaDL, .stalledDL, .queuedDL, .forcedDL, .allocating: return true
+        case .downloading, .metaDL, .forcedMetaDL, .stalledDL, .queuedDL, .forcedDL, .checkingDL, .allocating: return true
         default: return false
         }
     }
 
     var isSeeding: Bool {
         switch self {
-        case .uploading, .stalledUP, .queuedUP, .forcedUP: return true
+        case .uploading, .stalledUP, .queuedUP, .forcedUP, .checkingUP: return true
         default: return false
         }
     }
@@ -247,13 +191,6 @@ enum TorrentState: Sendable {
     var isErrored: Bool {
         switch self {
         case .error, .missingFiles: return true
-        default: return false
-        }
-    }
-
-    var isCompleted: Bool {
-        switch self {
-        case .uploading, .stalledUP, .queuedUP, .checkingUP, .forcedUP, .pausedUP, .stoppedUP: return true
         default: return false
         }
     }

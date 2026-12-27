@@ -1,23 +1,25 @@
 import UIKit
-import os
 
 final class AddTorrentViewController: UIViewController {
-    private let api: APIClient
-    private let log = Logger(subsystem: "com.guitaripod.anvil", category: "add")
+    private let store: TorrentStore
+    private var attachments: [TorrentAttachment] = []
+    private var category = ""
+    private var isSubmitting = false
 
     private let textView = UITextView()
-    private let textViewPlaceholder = UILabel()
-    private let pasteButton = UIButton(configuration: .gray())
-    private let clearButton = UIButton(configuration: .gray())
-    private let pausedSwitch = UISwitch()
+    private let placeholder = UILabel()
+    private let attachmentStack = UIStackView()
+    private let stoppedSwitch = UISwitch()
+    private let sequentialSwitch = UISwitch()
     private let skipCheckSwitch = UISwitch()
     private let savePathField = UITextField()
-    private let categoryField = UITextField()
-    private let submitButton = UIButton(configuration: .filled())
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let categoryButton = UIButton(configuration: .plain())
+    private var addButton: UIBarButtonItem!
+    private let initial: IncomingTorrent?
 
-    init(api: APIClient) {
-        self.api = api
+    init(store: TorrentStore, incoming: IncomingTorrent? = nil) {
+        self.store = store
+        initial = incoming
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -28,262 +30,237 @@ final class AddTorrentViewController: UIViewController {
         super.viewDidLoad()
         title = "Add Torrent"
         view.backgroundColor = .systemGroupedBackground
-        navigationController?.navigationBar.prefersLargeTitles = true
-        navigationItem.largeTitleDisplayMode = .always
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        addButton = UIBarButtonItem(title: "Add", primaryAction: UIAction { [weak self] _ in self?.submit() })
+        addButton.style = .done
+        navigationItem.rightBarButtonItem = addButton
 
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.keyboardDismissMode = .interactive
-        view.addSubview(scroll)
+        configureTextView()
+        attachmentStack.axis = .vertical
+        attachmentStack.spacing = 8
 
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        let buttons = UIStackView(arrangedSubviews: [
+            sourceButton("Paste", "doc.on.clipboard") { [weak self] in self?.paste() },
+            sourceButton("Open File", "folder") { [weak self] in self?.chooseFile() },
         ])
+        buttons.spacing = 10
+        buttons.distribution = .fillEqually
 
-        textView.font = .systemFont(ofSize: 15, weight: .regular)
+        let form = UIStackView(arrangedSubviews: [textView, buttons, attachmentStack, makeOptionsCard()])
+        form.spacing = 12
+        form.setCustomSpacing(20, after: attachmentStack)
+        form.setCustomSpacing(20, after: buttons)
+        installScrollingForm(form)
+
+        if let initial { accept(initial) }
+        updateAddButton()
+        loadDefaultSavePath()
+    }
+
+    /// Appends what another app or the file picker handed over.
+    func accept(_ incoming: IncomingTorrent) {
+        append(links: incoming.links)
+        attachments += incoming.attachments
+        renderAttachments()
+        updateAddButton()
+    }
+
+    private func configureTextView() {
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.adjustsFontForContentSizeCategory = true
         textView.backgroundColor = .secondarySystemGroupedBackground
-        textView.layer.cornerRadius = Theme.cornerRadius
+        textView.layer.cornerRadius = 20
         textView.layer.cornerCurve = .continuous
         textView.autocapitalizationType = .none
         textView.autocorrectionType = .no
-        textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        textView.keyboardType = .URL
+        textView.textContainerInset = UIEdgeInsets(top: 14, left: 10, bottom: 14, right: 10)
         textView.delegate = self
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        textView.accessibilityLabel = "Magnet links or torrent URLs"
+        textView.heightAnchor.constraint(equalToConstant: 128).isActive = true
 
-        textViewPlaceholder.text = "Paste a magnet link or .torrent URL.\nOne per line for multiple torrents."
-        textViewPlaceholder.font = textView.font
-        textViewPlaceholder.textColor = .tertiaryLabel
-        textViewPlaceholder.numberOfLines = 0
-        textViewPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        textView.addSubview(textViewPlaceholder)
+        let done = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        done.items = [.flexibleSpace(), UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.view.endEditing(true)
+        })]
+        textView.inputAccessoryView = done
+
+        placeholder.text = "Magnet links or .torrent URLs, one per line"
+        placeholder.font = textView.font
+        placeholder.adjustsFontForContentSizeCategory = true
+        placeholder.textColor = .placeholderText
+        placeholder.numberOfLines = 0
+        placeholder.isAccessibilityElement = false
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        textView.addSubview(placeholder)
         NSLayoutConstraint.activate([
-            textViewPlaceholder.topAnchor.constraint(equalTo: textView.topAnchor, constant: 18),
-            textViewPlaceholder.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 17),
-            textViewPlaceholder.trailingAnchor.constraint(equalTo: textView.trailingAnchor, constant: -17),
-        ])
-
-        var pasteCfg = UIButton.Configuration.gray()
-        pasteCfg.title = "Paste"
-        pasteCfg.image = UIImage(systemName: "doc.on.clipboard")
-        pasteCfg.imagePadding = 6
-        pasteCfg.cornerStyle = .medium
-        pasteButton.configuration = pasteCfg
-        pasteButton.addAction(UIAction { [weak self] _ in self?.pasteFromClipboard() }, for: .touchUpInside)
-
-        var clearCfg = UIButton.Configuration.gray()
-        clearCfg.title = "Clear"
-        clearCfg.image = UIImage(systemName: "xmark")
-        clearCfg.imagePadding = 6
-        clearCfg.cornerStyle = .medium
-        clearButton.configuration = clearCfg
-        clearButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            textView.text = ""
-            textViewPlaceholder.isHidden = false
-            updateSubmitState()
-        }, for: .touchUpInside)
-
-        let buttonsStack = UIStackView(arrangedSubviews: [pasteButton, clearButton])
-        buttonsStack.axis = .horizontal
-        buttonsStack.spacing = 8
-        buttonsStack.distribution = .fillEqually
-
-        let optionsCard = makeOptionsCard()
-
-        var submitCfg = UIButton.Configuration.filled()
-        submitCfg.title = "Add Torrent"
-        submitCfg.image = UIImage(systemName: "plus.circle.fill")
-        submitCfg.imagePadding = 8
-        submitCfg.cornerStyle = .large
-        submitCfg.baseBackgroundColor = Theme.accent
-        submitCfg.baseForegroundColor = .white
-        submitCfg.buttonSize = .large
-        submitButton.configuration = submitCfg
-        submitButton.isEnabled = false
-        submitButton.addAction(UIAction { [weak self] _ in self?.submit() }, for: .touchUpInside)
-
-        spinner.hidesWhenStopped = true
-
-        let stack = UIStackView(arrangedSubviews: [
-            sectionLabel("LINK OR URL"),
-            textView,
-            buttonsStack,
-            sectionLabel("OPTIONS"),
-            optionsCard,
-            submitButton,
-            spinner,
-        ])
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.setCustomSpacing(20, after: buttonsStack)
-        stack.setCustomSpacing(20, after: optionsCard)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: Theme.padding),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -Theme.padding),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -2 * Theme.padding),
+            placeholder.topAnchor.constraint(equalTo: textView.frameLayoutGuide.topAnchor, constant: 14),
+            placeholder.leadingAnchor.constraint(equalTo: textView.frameLayoutGuide.leadingAnchor, constant: 15),
+            placeholder.trailingAnchor.constraint(equalTo: textView.frameLayoutGuide.trailingAnchor, constant: -15),
         ])
     }
 
-    private func sectionLabel(_ text: String) -> UILabel {
-        let label = UILabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 12, weight: .bold)
-        label.textColor = .secondaryLabel
-        return label
+    private func sourceButton(_ title: String, _ symbol: String, action: @escaping @MainActor () -> Void) -> UIButton {
+        var configuration = UIButton.Configuration.gray()
+        configuration.title = title
+        configuration.image = UIImage(systemName: symbol)
+        configuration.imagePadding = 7
+        configuration.cornerStyle = .capsule
+        configuration.buttonSize = .medium
+        return UIButton(configuration: configuration, primaryAction: UIAction { _ in action() })
     }
 
     private func makeOptionsCard() -> UIView {
-        let card = UIView()
-        card.backgroundColor = .secondarySystemGroupedBackground
-        card.layer.cornerRadius = Theme.cornerRadius
-        card.layer.cornerCurve = .continuous
-
-        let pausedRow = makeSwitchRow(title: "Start paused", symbol: "pause.fill", control: pausedSwitch)
-        let skipRow = makeSwitchRow(title: "Skip hash check", symbol: "checkmark.shield", control: skipCheckSwitch)
-
-        let pathRow = makeFieldRow(symbol: "folder", placeholder: "Save path (optional)", field: savePathField)
-        savePathField.autocapitalizationType = .none
-        savePathField.autocorrectionType = .no
-
-        let categoryRow = makeFieldRow(symbol: "tag", placeholder: "Category (optional)", field: categoryField)
-        categoryField.autocapitalizationType = .none
-        categoryField.autocorrectionType = .no
-
-        let stack = UIStackView(arrangedSubviews: [pausedRow, separator(), skipRow, separator(), pathRow, separator(), categoryRow])
-        stack.axis = .vertical
-        stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-        ])
-        return card
-    }
-
-    private func separator() -> UIView {
-        let view = UIView()
-        view.backgroundColor = .separator
-        view.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-        return view
-    }
-
-    private func makeSwitchRow(title: String, symbol: String, control: UISwitch) -> UIView {
-        control.onTintColor = Theme.accent
-        let icon = UIImageView(image: UIImage(systemName: symbol))
-        icon.tintColor = .secondaryLabel
-        icon.contentMode = .center
-        icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
-
-        let label = UILabel()
-        label.text = title
-        label.font = .systemFont(ofSize: 16, weight: .regular)
-
-        let stack = UIStackView(arrangedSubviews: [icon, label, UIView(), control])
-        stack.axis = .horizontal
-        stack.spacing = 12
-        stack.alignment = .center
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        return stack
-    }
-
-    private func makeFieldRow(symbol: String, placeholder: String, field: UITextField) -> UIView {
-        let icon = UIImageView(image: UIImage(systemName: symbol))
-        icon.tintColor = .secondaryLabel
-        icon.contentMode = .center
-        icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
-
-        field.placeholder = placeholder
-        field.font = .systemFont(ofSize: 16, weight: .regular)
-        field.borderStyle = .none
-        field.returnKeyType = .done
-
-        let stack = UIStackView(arrangedSubviews: [icon, field])
-        stack.axis = .horizontal
-        stack.spacing = 12
-        stack.alignment = .center
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        return stack
-    }
-
-    private func pasteFromClipboard() {
-        guard let clip = UIPasteboard.general.string, !clip.isEmpty else { return }
-        let existing = textView.text ?? ""
-        if existing.isEmpty {
-            textView.text = clip
-        } else {
-            textView.text = existing + "\n" + clip
+        let switches = [
+            ("Add stopped", "pause", stoppedSwitch),
+            ("Download in order", "list.number", sequentialSwitch),
+            ("Skip hash check", "checkmark.shield", skipCheckSwitch),
+        ].map { title, symbol, control in
+            control.onTintColor = Theme.accent
+            control.accessibilityLabel = title
+            return FormViews.row(symbol: symbol, content: [FormViews.label(title), control])
         }
-        textViewPlaceholder.isHidden = !(textView.text ?? "").isEmpty
-        updateSubmitState()
+
+        categoryButton.showsMenuAsPrimaryAction = true
+        categoryButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.categoryActions() ?? [])
+        }])
+        categoryButton.setContentHuggingPriority(.required, for: .horizontal)
+        renderCategory()
+        let categoryRow = FormViews.row(symbol: "tag", content: [FormViews.label("Category"), categoryButton])
+
+        let pathRow = FormViews.row(symbol: "folder", content: [FormViews.field(savePathField, placeholder: "Default folder")])
+        savePathField.accessibilityLabel = "Save path"
+        savePathField.returnKeyType = .done
+        savePathField.addAction(UIAction { _ in }, for: .editingDidEndOnExit)
+
+        return FormViews.card(switches + [categoryRow, pathRow])
     }
 
-    private func updateSubmitState() {
-        let hasContent = !(textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        submitButton.isEnabled = hasContent
-    }
-
-    private func submit() {
-        view.endEditing(true)
-        let raw = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
-        let lines = raw
-            .split(whereSeparator: { $0.isNewline })
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        let urls = lines.joined(separator: "\n")
-
-        spinner.startAnimating()
-        submitButton.isEnabled = false
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await api.requestVoid(.addTorrentByURL(
-                    urls: urls,
-                    savepath: savePathField.text,
-                    category: categoryField.text,
-                    paused: pausedSwitch.isOn,
-                    skipChecking: skipCheckSwitch.isOn
-                ))
-                spinner.stopAnimating()
-                clearAndConfirm(count: lines.count)
-            } catch {
-                log.error("Add failed: \(error)")
-                spinner.stopAnimating()
-                submitButton.isEnabled = true
-                let alert = UIAlertController(title: "Add failed", message: error.localizedDescription, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                present(alert, animated: true)
+    private func categoryActions() -> [UIAction] {
+        ([""] + store.categories).map { name in
+            UIAction(title: name.isEmpty ? "None" : name, state: name == category ? .on : .off) { [weak self] _ in
+                self?.category = name
+                self?.renderCategory()
             }
         }
     }
 
-    private func clearAndConfirm(count: Int) {
-        textView.text = ""
-        textViewPlaceholder.isHidden = false
-        let toast = ToastView(text: count == 1 ? "Torrent added" : "\(count) torrents added", symbol: "checkmark.circle.fill")
-        toast.show(in: view)
-        updateSubmitState()
+    private func renderCategory() {
+        categoryButton.configuration?.title = category.isEmpty ? "None" : category
+        categoryButton.configuration?.image = UIImage(systemName: "chevron.up.chevron.down")
+        categoryButton.configuration?.imagePlacement = .trailing
+        categoryButton.configuration?.imagePadding = 6
+    }
+
+    private func renderAttachments() {
+        attachmentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        attachmentStack.isHidden = attachments.isEmpty
+        for (index, attachment) in attachments.enumerated() {
+            var configuration = UIButton.Configuration.plain()
+            configuration.image = UIImage(systemName: "xmark.circle.fill")
+            configuration.baseForegroundColor = .secondaryLabel
+            let remove = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+                self?.attachments.remove(at: index)
+                self?.renderAttachments()
+                self?.updateAddButton()
+            })
+            remove.accessibilityLabel = "Remove \(attachment.filename)"
+            remove.setContentHuggingPriority(.required, for: .horizontal)
+            remove.setContentCompressionResistancePriority(.required, for: .horizontal)
+            attachmentStack.addArrangedSubview(FormViews.card([
+                FormViews.row(symbol: "doc.fill", content: [FormViews.label(attachment.filename), remove]),
+            ]))
+        }
+    }
+
+    private var links: [String] {
+        textView.text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func append(links incoming: [String]) {
+        let added = incoming.filter { !links.contains($0) }
+        guard !added.isEmpty else { return }
+        textView.text = (links + added).joined(separator: "\n")
+        placeholder.isHidden = true
+    }
+
+    private func paste() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            ToastView.show("Nothing to paste", symbol: "clipboard", in: view)
+            return
+        }
+        append(links: text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        updateAddButton()
+    }
+
+    private func chooseFile() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [IncomingTorrent.fileType], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    private func loadDefaultSavePath() {
+        Task { [weak self] in
+            guard let self,
+                  let preferences = try? await store.api.decode(ServerPreferences.self, from: .preferences),
+                  !preferences.savePath.isEmpty
+            else { return }
+            savePathField.placeholder = preferences.savePath
+        }
+    }
+
+    private func updateAddButton() {
+        let hasSomething = !links.isEmpty || !attachments.isEmpty
+        addButton.isEnabled = hasSomething && !isSubmitting
+        isModalInPresentation = hasSomething
+    }
+
+    private func submit() {
+        view.endEditing(true)
+        let submission = AddSubmission(
+            links: links,
+            attachments: attachments,
+            savePath: (savePathField.text ?? "").trimmingCharacters(in: .whitespaces),
+            category: category,
+            startStopped: stoppedSwitch.isOn,
+            skipHashCheck: skipCheckSwitch.isOn,
+            sequential: sequentialSwitch.isOn
+        )
+        isSubmitting = true
+        updateAddButton()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let count = try await store.add(submission)
+                let presenter = presentingViewController?.view
+                dismiss(animated: true)
+                if let presenter {
+                    ToastView.show(count == 1 ? "Torrent added" : "\(count) torrents added", in: presenter)
+                }
+            } catch {
+                isSubmitting = false
+                updateAddButton()
+                presentError(error, title: "Couldn't add")
+            }
+        }
     }
 }
 
 extension AddTorrentViewController: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
-        textViewPlaceholder.isHidden = !textView.text.isEmpty
-        updateSubmitState()
+        placeholder.isHidden = !textView.text.isEmpty
+        updateAddButton()
+    }
+}
+
+extension AddTorrentViewController: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        accept(IncomingTorrent(urls: urls))
     }
 }

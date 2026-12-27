@@ -1,18 +1,7 @@
 import UIKit
 
 struct TorrentRowConfiguration: UIContentConfiguration, Hashable {
-    let hash: String
-    let name: String
-    let stateRaw: String
-    let progress: Double
-    let size: Int64
-    let downloaded: Int64
-    let dlspeed: Int64
-    let upspeed: Int64
-    let eta: Int64
-    let ratio: Double
-    let numSeeds: Int
-    let numLeechs: Int
+    let torrent: Torrent
 
     func makeContentView() -> UIView & UIContentView {
         TorrentRowContentView(configuration: self)
@@ -26,110 +15,86 @@ final class TorrentRowContentView: UIView, UIContentView {
         didSet { apply() }
     }
 
-    private let iconView = UIImageView()
     private let nameLabel = UILabel()
-    private let stateLabel = UILabel()
-    private let progressLabel = UILabel()
-    private let detailLabel = UILabel()
     private let progressBar = ProgressBar()
+    private let detailLabel = UILabel()
 
     init(configuration: TorrentRowConfiguration) {
         self.configuration = configuration
         super.init(frame: .zero)
-        setup()
+
+        nameLabel.font = Theme.font(.subheadline, weight: .semibold)
+        nameLabel.numberOfLines = 2
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        detailLabel.numberOfLines = 2
+        for label in [nameLabel, detailLabel] {
+            label.adjustsFontForContentSizeCategory = true
+        }
+
+        let stack = UIStackView(arrangedSubviews: [nameLabel, progressBar, detailLabel])
+        stack.axis = .vertical
+        stack.spacing = 7
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        let bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -11)
+        bottom.priority = .init(999)
+        NSLayoutConstraint.activate([
+            progressBar.heightAnchor.constraint(equalToConstant: 4),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            bottom,
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
         apply()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setup() {
-        iconView.contentMode = .scaleAspectFit
-        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
-        iconView.setContentHuggingPriority(.required, for: .horizontal)
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        nameLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        nameLabel.numberOfLines = 2
-        nameLabel.lineBreakMode = .byTruncatingMiddle
-
-        stateLabel.font = .systemFont(ofSize: 11, weight: .heavy)
-        stateLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        progressLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        progressLabel.textColor = .secondaryLabel
-        progressLabel.textAlignment = .right
-        progressLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        detailLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        detailLabel.textColor = .secondaryLabel
-        detailLabel.numberOfLines = 1
-
-        let topRow = UIStackView(arrangedSubviews: [iconView, nameLabel])
-        topRow.axis = .horizontal
-        topRow.spacing = 10
-        topRow.alignment = .top
-
-        let stateRow = UIStackView(arrangedSubviews: [stateLabel, progressLabel])
-        stateRow.axis = .horizontal
-        stateRow.spacing = 6
-        stateRow.alignment = .center
-
-        let stack = UIStackView(arrangedSubviews: [topRow, progressBar, stateRow, detailLabel])
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.setCustomSpacing(8, after: topRow)
-        stack.setCustomSpacing(6, after: progressBar)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: 22),
-            iconView.heightAnchor.constraint(equalToConstant: 22),
-            progressBar.heightAnchor.constraint(equalToConstant: 4),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-        ])
-    }
-
     private func apply() {
-        guard let c = configuration as? TorrentRowConfiguration else { return }
-        let state = TorrentState.parse(c.stateRaw)
-        let color = Theme.color(for: state)
-
-        nameLabel.text = c.name
-        iconView.image = UIImage(systemName: Theme.icon(for: state))
-        iconView.tintColor = color
-
-        stateLabel.text = Theme.shortLabel(for: state).uppercased()
-        stateLabel.textColor = color
-
-        progressLabel.text = Formatters.percent(c.progress)
-
-        progressBar.tintColors = [color, color.withAlphaComponent(0.7)]
-        progressBar.progress = c.progress
-
-        detailLabel.text = makeDetail(c, state: state)
+        guard let torrent = (configuration as? TorrentRowConfiguration)?.torrent else { return }
+        nameLabel.text = torrent.name
+        progressBar.isHidden = torrent.isComplete
+        progressBar.fillColor = torrent.state.color
+        progressBar.progress = torrent.progress
+        detailLabel.attributedText = Self.statusLine(for: torrent)
+        accessibilityLabel = "\(torrent.name), \(torrent.state.label), \(Self.detail(for: torrent))"
     }
 
-    private func makeDetail(_ c: TorrentRowConfiguration, state: TorrentState) -> String {
+    private static func statusLine(for torrent: Torrent) -> NSAttributedString {
+        let stateFont = Theme.font(.caption1, weight: .semibold)
+        let symbol = NSTextAttachment()
+        symbol.image = UIImage(systemName: torrent.state.symbol, withConfiguration: UIImage.SymbolConfiguration(font: stateFont))?
+            .withTintColor(torrent.state.color, renderingMode: .alwaysOriginal)
+        let line = NSMutableAttributedString(attachment: symbol)
+        line.append(NSAttributedString(
+            string: " \(torrent.state.label)",
+            attributes: [.font: stateFont, .foregroundColor: torrent.state.color]
+        ))
+        line.append(NSAttributedString(
+            string: "  \(detail(for: torrent))",
+            attributes: [
+                .font: Theme.font(.caption1, weight: .regular, monospacedDigits: true),
+                .foregroundColor: UIColor.secondaryLabel,
+            ]
+        ))
+        return line
+    }
+
+    private static func detail(for torrent: Torrent) -> String {
         var parts: [String] = []
-        if state.isDownloading {
-            parts.append("\(Formatters.byteCount(c.downloaded)) / \(Formatters.byteCount(c.size))")
-            if c.dlspeed > 0 { parts.append("↓ \(Formatters.speed(c.dlspeed))") }
-            if c.upspeed > 0 { parts.append("↑ \(Formatters.speed(c.upspeed))") }
-            if c.eta > 0 && c.eta < 8_640_000 { parts.append("ETA \(Formatters.eta(c.eta))") }
-        } else if state.isSeeding {
-            parts.append(Formatters.byteCount(c.size))
-            if c.upspeed > 0 { parts.append("↑ \(Formatters.speed(c.upspeed))") }
-            parts.append("Ratio \(Formatters.ratio(c.ratio))")
-            parts.append("\(c.numLeechs) peers")
-        } else {
-            parts.append(Formatters.byteCount(c.size))
-            parts.append("Ratio \(Formatters.ratio(c.ratio))")
+        if torrent.isComplete {
+            parts.append(Formatters.byteCount(torrent.size))
+        } else if torrent.size > 0 {
+            parts.append("\(Formatters.percent(torrent.progress)) of \(Formatters.byteCount(torrent.size))")
         }
-        return parts.joined(separator: "  ·  ")
+        if torrent.dlspeed > 0 { parts.append("↓ \(Formatters.speed(torrent.dlspeed))") }
+        if torrent.upspeed > 0 { parts.append("↑ \(Formatters.speed(torrent.upspeed))") }
+        if torrent.state.isDownloading, let eta = Formatters.eta(torrent.eta) { parts.append("\(eta) left") }
+        if torrent.isComplete { parts.append("ratio \(Formatters.ratio(torrent.ratio))") }
+        return parts.joined(separator: " · ")
     }
 }

@@ -1,27 +1,29 @@
 import UIKit
 
 final class ToastView: UIView {
-    init(text: String, symbol: String?) {
+    private let label = UILabel()
+
+    private init(text: String, symbol: String) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor.label.withAlphaComponent(0.9)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor.label.withAlphaComponent(0.92)
         layer.cornerRadius = 20
         layer.cornerCurve = .continuous
 
-        let label = UILabel()
         label.text = text
-        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.font = Theme.font(.subheadline, weight: .semibold)
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = .systemBackground
+        label.numberOfLines = 2
 
-        let icon = UIImageView(image: symbol.map { UIImage(systemName: $0) ?? UIImage() })
+        let icon = UIImageView(image: UIImage(systemName: symbol))
         icon.tintColor = .systemBackground
-        icon.contentMode = .scaleAspectFit
-        icon.isHidden = symbol == nil
         icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let stack = UIStackView(arrangedSubviews: [icon, label])
-        stack.axis = .horizontal
-        stack.spacing = 6
+        stack.spacing = 8
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -31,32 +33,33 @@ final class ToastView: UIView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            icon.widthAnchor.constraint(equalToConstant: 18),
-            icon.heightAnchor.constraint(equalToConstant: 18),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(in parent: UIView, duration: TimeInterval = 1.6) {
-        parent.addSubview(self)
-        let bottom = bottomAnchor.constraint(equalTo: parent.safeAreaLayoutGuide.bottomAnchor, constant: 40)
+    /// Shows a short confirmation above the bottom edge of `parent` with a success haptic.
+    static func show(_ text: String, symbol: String = "checkmark.circle.fill", in parent: UIView) {
+        let toast = ToastView(text: text, symbol: symbol)
+        parent.addSubview(toast)
         NSLayoutConstraint.activate([
-            centerXAnchor.constraint(equalTo: parent.centerXAnchor),
-            bottom,
+            toast.centerXAnchor.constraint(equalTo: parent.centerXAnchor),
+            toast.bottomAnchor.constraint(equalTo: parent.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: parent.widthAnchor, constant: -32),
         ])
-        alpha = 0
-        parent.layoutIfNeeded()
-        bottom.constant = -80
-        UIView.animate(withDuration: 0.25, delay: 0, options: .curveEaseOut) {
-            self.alpha = 1
-            parent.layoutIfNeeded()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        UIAccessibility.post(notification: .announcement, argument: text)
+        toast.alpha = 0
+        toast.transform = CGAffineTransform(translationX: 0, y: 12)
+        UIView.animate(withDuration: 0.25) {
+            toast.alpha = 1
+            toast.transform = .identity
         } completion: { _ in
-            UIView.animate(withDuration: 0.25, delay: duration, options: .curveEaseIn) {
-                self.alpha = 0
+            UIView.animate(withDuration: 0.25, delay: 1.6) {
+                toast.alpha = 0
             } completion: { _ in
-                self.removeFromSuperview()
+                toast.removeFromSuperview()
             }
         }
     }

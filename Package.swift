@@ -17,5 +17,9 @@ let package = Package(
         .target(
             name: "Anvil"
         ),
+        .testTarget(
+            name: "AnvilTests",
+            dependencies: ["Anvil"]
+        ),
     ]
 )

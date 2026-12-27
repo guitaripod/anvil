@@ -1,26 +1,16 @@
 import UIKit
-import os
 
 final class TorrentTrackersViewController: UIViewController {
-    private let api: APIClient
+    private let store: TorrentStore
     private let torrentHash: String
-    private let log = Logger(subsystem: "com.guitaripod.anvil", category: "trackers")
-
     private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Int, TrackerItem>!
-    private var trackers: [TrackerItem] = []
-    private var refreshTask: Task<Void, Never>?
+    private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+    private var trackers: [String: Tracker] = [:]
+    private let poller = Poller()
 
-    private struct TrackerItem: Hashable {
-        let id: String
-        let tracker: Tracker
-        func hash(into hasher: inout Hasher) { hasher.combine(id) }
-        static func == (lhs: TrackerItem, rhs: TrackerItem) -> Bool { lhs.id == rhs.id }
-    }
-
-    init(api: APIClient, hash: String, name: String) {
-        self.api = api
-        self.torrentHash = hash
+    init(store: TorrentStore, hash: String) {
+        self.store = store
+        torrentHash = hash
         super.init(nibName: nil, bundle: nil)
         title = "Trackers"
     }
@@ -32,154 +22,112 @@ final class TorrentTrackersViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
         navigationItem.largeTitleDisplayMode = .never
+        contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Reannounce", primaryAction: UIAction { [weak self] _ in
+            self?.reannounce()
+        })
 
-        var listConfig = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-        listConfig.headerMode = .none
-        let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
+        let layout = UICollectionViewCompositionalLayout.list(using: UICollectionLayoutListConfiguration(appearance: .insetGrouped))
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.backgroundColor = .systemGroupedBackground
+        collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        collectionView.allowsSelection = false
+        collectionView.delegate = self
         view.addSubview(collectionView)
-        NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
 
-        let registration = UICollectionView.CellRegistration<UICollectionViewListCell, TrackerItem> { cell, _, item in
-            cell.contentConfiguration = TrackerRowConfiguration(tracker: item.tracker)
+        let registration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, url in
+            guard let tracker = self?.trackers[url] else { return }
+            var content = UIListContentConfiguration.subtitleCell()
+            let status = Self.status(of: tracker)
+            content.text = tracker.isPeerSource ? tracker.url.trimmingCharacters(in: CharacterSet(charactersIn: "* []")) : tracker.url
+            content.textProperties.font = Theme.font(.subheadline, weight: .medium)
+            content.textProperties.numberOfLines = 3
+            content.secondaryText = Self.detail(of: tracker, status: status.label)
+            content.secondaryTextProperties.color = .secondaryLabel
+            content.image = UIImage(systemName: "circle.fill")
+            content.imageProperties.tintColor = status.color
+            content.imageProperties.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 9)
+            cell.contentConfiguration = content
         }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, indexPath, item in
-            cv.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: item)
+        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { view, indexPath, url in
+            view.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: url)
         }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        startAutoRefresh()
+        poller.start { [weak self] in await self?.refresh() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        refreshTask?.cancel()
-        refreshTask = nil
-    }
-
-    private func startAutoRefresh() {
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: .seconds(3))
-            }
-        }
+        poller.stop()
     }
 
     private func refresh() async {
         do {
-            let raw: [Tracker] = try await api.request(.torrentTrackers(hash: torrentHash))
-            try Task.checkCancellation()
-            trackers = raw.map { TrackerItem(id: $0.url, tracker: $0) }
-            applySnapshot()
+            apply(try await store.api.decode([Tracker].self, from: .trackers(hash: torrentHash)))
         } catch is CancellationError {
             return
         } catch {
-            log.error("Trackers refresh failed: \(error)")
+            AppLogger.error("Trackers refresh failed: \(error.localizedDescription)", .network)
         }
     }
 
-    private func applySnapshot() {
-        var snap = NSDiffableDataSourceSnapshot<Int, TrackerItem>()
-        snap.appendSections([0])
-        snap.appendItems(trackers, toSection: 0)
-        dataSource.apply(snap, animatingDifferences: false)
+    private func apply(_ fetched: [Tracker]) {
+        let changed = fetched.filter { trackers[$0.url] != nil && trackers[$0.url] != $0 }.map(\.url)
+        trackers = Dictionary(fetched.map { ($0.url, $0) }, uniquingKeysWith: { _, new in new })
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        var seen = Set<String>()
+        snapshot.appendItems((fetched.filter { !$0.isPeerSource } + fetched.filter(\.isPeerSource)).map(\.url).filter { seen.insert($0).inserted })
+        snapshot.reconfigureItems(changed)
+        dataSource.apply(snapshot, animatingDifferences: false)
+        contentUnavailableConfiguration = nil
+    }
+
+    private func reannounce() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await store.perform(.reannounce([torrentHash]))
+                ToastView.show("Reannounced", in: view)
+                await refresh()
+            } catch {
+                presentError(error)
+            }
+        }
+    }
+
+    private static func status(of tracker: Tracker) -> (label: String, color: UIColor) {
+        switch tracker.status {
+        case 0: return ("Disabled", .systemGray)
+        case 1: return ("Not contacted", .systemGray2)
+        case 2: return ("Working", .systemGreen)
+        case 3: return ("Updating", Theme.accent)
+        case 4: return ("Not working", Theme.errorColor)
+        case 5: return ("Tracker error", Theme.errorColor)
+        case 6: return ("Unreachable", Theme.errorColor)
+        default: return ("Unknown", .systemGray)
+        }
+    }
+
+    private static func detail(of tracker: Tracker, status: String) -> String {
+        var parts = [status]
+        if tracker.numSeeds >= 0 { parts.append("\(tracker.numSeeds) seeds") }
+        if tracker.numLeeches >= 0 { parts.append("\(tracker.numLeeches) peers") }
+        if tracker.numDownloaded >= 0 { parts.append("\(tracker.numDownloaded) downloads") }
+        if !tracker.msg.isEmpty { parts.append(tracker.msg) }
+        return parts.joined(separator: " · ")
     }
 }
 
-struct TrackerRowConfiguration: UIContentConfiguration, Hashable {
-    let tracker: Tracker
-
-    func makeContentView() -> UIView & UIContentView {
-        TrackerRowContentView(configuration: self)
-    }
-
-    func updated(for state: UIConfigurationState) -> TrackerRowConfiguration { self }
-}
-
-final class TrackerRowContentView: UIView, UIContentView {
-    var configuration: UIContentConfiguration { didSet { apply() } }
-
-    private let statusDot = UIView()
-    private let urlLabel = UILabel()
-    private let statusLabel = UILabel()
-    private let detailLabel = UILabel()
-
-    init(configuration: TrackerRowConfiguration) {
-        self.configuration = configuration
-        super.init(frame: .zero)
-
-        statusDot.layer.cornerRadius = 4
-        statusDot.translatesAutoresizingMaskIntoConstraints = false
-
-        urlLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        urlLabel.numberOfLines = 1
-        urlLabel.lineBreakMode = .byTruncatingMiddle
-
-        statusLabel.font = .systemFont(ofSize: 11, weight: .heavy)
-        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        detailLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        detailLabel.textColor = .secondaryLabel
-
-        let top = UIStackView(arrangedSubviews: [statusDot, urlLabel, statusLabel])
-        top.axis = .horizontal
-        top.spacing = 8
-        top.alignment = .center
-
-        let stack = UIStackView(arrangedSubviews: [top, detailLabel])
-        stack.axis = .vertical
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            statusDot.widthAnchor.constraint(equalToConstant: 8),
-            statusDot.heightAnchor.constraint(equalToConstant: 8),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-        ])
-        apply()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func apply() {
-        guard let c = configuration as? TrackerRowConfiguration else { return }
-        let t = c.tracker
-        urlLabel.text = t.url
-        let (status, color) = mapStatus(t.status)
-        statusLabel.text = status
-        statusLabel.textColor = color
-        statusDot.backgroundColor = color
-        var parts: [String] = []
-        if t.numSeeds >= 0 { parts.append("\(t.numSeeds) seeds") }
-        if t.numLeeches >= 0 { parts.append("\(t.numLeeches) peers") }
-        if t.numDownloaded >= 0 { parts.append("\(t.numDownloaded) downloaded") }
-        if !t.msg.isEmpty { parts.append(t.msg) }
-        detailLabel.text = parts.joined(separator: "  ·  ")
-    }
-
-    private func mapStatus(_ raw: Int) -> (String, UIColor) {
-        switch raw {
-        case 0: return ("DISABLED", .systemGray)
-        case 1: return ("NOT CONTACTED", .systemGray2)
-        case 2: return ("WORKING", .systemGreen)
-        case 3: return ("UPDATING", Theme.accent)
-        case 4: return ("ERROR", Theme.errorColor)
-        default: return ("UNKNOWN", .systemGray)
+extension TorrentTrackersViewController: UICollectionViewDelegate {
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let indexPath = indexPaths.first, let url = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: [UIAction(title: "Copy URL", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = url
+            }])
         }
     }
 }

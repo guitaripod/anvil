@@ -1,197 +1,162 @@
 import UIKit
-import os
 
 final class ServerSetupViewController: UIViewController {
-    var onConnected: ((APIClient) -> Void)?
+    var onConnected: ((ServerSession) -> Void)?
 
-    private let urlField = UITextField()
+    private let addressField = UITextField()
     private let usernameField = UITextField()
     private let passwordField = UITextField()
     private let connectButton = UIButton(configuration: .filled())
     private let statusLabel = UILabel()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let log = Logger(subsystem: "com.guitaripod.anvil", category: "setup")
-
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        navigationController?.setNavigationBarHidden(true, animated: false)
+        view.backgroundColor = .systemGroupedBackground
 
-        let iconConfig = UIImage.SymbolConfiguration(pointSize: 56, weight: .semibold)
-        let icon = UIImageView(image: UIImage(systemName: "hammer.fill", withConfiguration: iconConfig))
-        icon.tintColor = Theme.accent
-        icon.contentMode = .scaleAspectFit
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        let form = UIStackView(arrangedSubviews: [makeHeader(), makeFields(), connectButton, statusLabel, makeHint()])
+        form.spacing = 16
+        form.setCustomSpacing(28, after: form.arrangedSubviews[0])
+        installScrollingForm(form)
 
-        let titleLabel = UILabel()
-        titleLabel.text = "Anvil"
-        titleLabel.font = .systemFont(ofSize: 36, weight: .heavy)
-        titleLabel.textAlignment = .center
+        var configuration = UIButton.Configuration.filled()
+        configuration.title = "Connect"
+        configuration.cornerStyle = .capsule
+        configuration.buttonSize = .large
+        configuration.baseForegroundColor = .white
+        connectButton.configuration = configuration
+        connectButton.addAction(UIAction { [weak self] _ in self?.connect() }, for: .touchUpInside)
 
-        let subtitleLabel = UILabel()
-        subtitleLabel.text = "Connect to your qBittorrent server"
-        subtitleLabel.font = .systemFont(ofSize: 15, weight: .regular)
-        subtitleLabel.textColor = .secondaryLabel
-        subtitleLabel.textAlignment = .center
-
-        let urlGroup = makeFieldGroup(symbol: "network", field: urlField, placeholder: "http://host:\(ServerBootstrap.defaultPort)")
-        urlField.keyboardType = .URL
-        urlField.autocapitalizationType = .none
-        urlField.autocorrectionType = .no
-        if let last = ServerBootstrap.lastBaseURL() {
-            urlField.text = last.absoluteString
-        }
-        urlField.returnKeyType = .next
-        urlField.addAction(UIAction { [weak self] _ in self?.usernameField.becomeFirstResponder() }, for: .editingDidEndOnExit)
-
-        let userGroup = makeFieldGroup(symbol: "person.fill", field: usernameField, placeholder: "Username")
-        usernameField.autocapitalizationType = .none
-        usernameField.autocorrectionType = .no
-        usernameField.text = "admin"
-        usernameField.returnKeyType = .next
-        usernameField.addAction(UIAction { [weak self] _ in self?.passwordField.becomeFirstResponder() }, for: .editingDidEndOnExit)
-
-        let passGroup = makeFieldGroup(symbol: "lock.fill", field: passwordField, placeholder: "Password")
-        passwordField.isSecureTextEntry = true
-        passwordField.autocapitalizationType = .none
-        passwordField.autocorrectionType = .no
-        passwordField.returnKeyType = .go
-        passwordField.addAction(UIAction { [weak self] _ in self?.attemptConnect() }, for: .editingDidEndOnExit)
-
-        var buttonConfig = UIButton.Configuration.filled()
-        buttonConfig.title = "Connect"
-        buttonConfig.image = UIImage(systemName: "arrow.right")
-        buttonConfig.imagePlacement = .trailing
-        buttonConfig.imagePadding = 10
-        buttonConfig.cornerStyle = .large
-        buttonConfig.baseBackgroundColor = Theme.accent
-        buttonConfig.baseForegroundColor = .white
-        buttonConfig.buttonSize = .large
-        connectButton.configuration = buttonConfig
-        connectButton.addAction(UIAction { [weak self] _ in self?.attemptConnect() }, for: .touchUpInside)
-
-        statusLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .systemRed
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.isHidden = true
+    }
 
-        spinner.hidesWhenStopped = true
+    private func makeHeader() -> UIView {
+        let icon = makeAppIcon()
 
-        let fieldsStack = UIStackView(arrangedSubviews: [urlGroup, userGroup, passGroup])
-        fieldsStack.axis = .vertical
-        fieldsStack.spacing = 12
+        let title = UILabel()
+        title.text = "Anvil"
+        title.font = Theme.font(.largeTitle, weight: .heavy)
+        title.textAlignment = .center
 
-        let stack = UIStackView(arrangedSubviews: [
-            icon, titleLabel, subtitleLabel, fieldsStack, connectButton, statusLabel, spinner,
-        ])
+        let subtitle = UILabel()
+        subtitle.text = "Your qBittorrent, in your pocket"
+        subtitle.font = .preferredFont(forTextStyle: .subheadline)
+        subtitle.textColor = .secondaryLabel
+        subtitle.textAlignment = .center
+        subtitle.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [icon, title, subtitle])
         stack.axis = .vertical
-        stack.spacing = 18
-        stack.setCustomSpacing(6, after: titleLabel)
-        stack.setCustomSpacing(32, after: subtitleLabel)
-        stack.setCustomSpacing(20, after: fieldsStack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -40),
-            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor, constant: -16),
-        ])
-
-        let tap = ClosureTapGesture { [weak self] in self?.view.endEditing(true) }
-        tap.cancelsTouchesInView = false
-        view.addGestureRecognizer(tap)
-    }
-
-    private func makeFieldGroup(symbol: String, field: UITextField, placeholder: String) -> UIView {
-        let icon = UIImageView(image: UIImage(systemName: symbol))
-        icon.tintColor = .tertiaryLabel
-        icon.contentMode = .center
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
-
-        field.placeholder = placeholder
-        field.font = .systemFont(ofSize: 17, weight: .regular)
-        field.borderStyle = .none
-        field.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = UIStackView(arrangedSubviews: [icon, field])
-        stack.axis = .horizontal
-        stack.spacing = 10
-        stack.alignment = .center
+        stack.spacing = 8
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let container = UIView()
-        container.backgroundColor = .secondarySystemBackground
-        container.layer.cornerRadius = Theme.cornerRadius
-        container.layer.cornerCurve = .continuous
-        container.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
-        return container
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 32, leading: 0, bottom: 0, trailing: 0)
+        return stack
     }
 
-    private func attemptConnect() {
+    private func makeAppIcon() -> UIView {
+        let icon = UIImageView(image: UIImage(named: "AppIcon"))
+        icon.layer.cornerRadius = 22
+        icon.layer.cornerCurve = .continuous
+        icon.clipsToBounds = true
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let holder = UIView()
+        holder.addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 96),
+            icon.heightAnchor.constraint(equalToConstant: 96),
+            icon.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+            icon.topAnchor.constraint(equalTo: holder.topAnchor),
+            icon.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+        ])
+        return holder
+    }
+
+    private func makeFields() -> UIView {
+        _ = FormViews.field(addressField, placeholder: "http://host:\(ServerBootstrap.defaultPort)")
+        addressField.keyboardType = .URL
+        addressField.textContentType = .URL
+        addressField.text = ServerBootstrap.lastBaseURL()?.absoluteString
+        addressField.accessibilityLabel = "Server address"
+        addressField.returnKeyType = .next
+        addressField.addAction(UIAction { [weak self] _ in self?.usernameField.becomeFirstResponder() }, for: .editingDidEndOnExit)
+
+        _ = FormViews.field(usernameField, placeholder: "Username")
+        usernameField.textContentType = .username
+        usernameField.text = ServerBootstrap.lastUsername()
+        usernameField.returnKeyType = .next
+        usernameField.addAction(UIAction { [weak self] _ in self?.passwordField.becomeFirstResponder() }, for: .editingDidEndOnExit)
+
+        _ = FormViews.field(passwordField, placeholder: "Password")
+        passwordField.textContentType = .password
+        passwordField.isSecureTextEntry = true
+        passwordField.returnKeyType = .go
+        passwordField.addAction(UIAction { [weak self] _ in self?.connect() }, for: .editingDidEndOnExit)
+
+        return FormViews.card([
+            FormViews.row(symbol: "network", content: [addressField]),
+            FormViews.row(symbol: "person", content: [usernameField]),
+            FormViews.row(symbol: "lock", content: [passwordField]),
+        ])
+    }
+
+    private func makeHint() -> UIView {
+        let label = UILabel()
+        label.text = "Leave the username and password empty if your server skips sign-in for your network."
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        return label
+    }
+
+    private func connect() {
         view.endEditing(true)
-        let urlRaw = (urlField.text ?? "").trimmingCharacters(in: .whitespaces)
-        let user = (usernameField.text ?? "").trimmingCharacters(in: .whitespaces)
-        let pass = passwordField.text ?? ""
-
-        guard !urlRaw.isEmpty else { return showStatus("Enter the server URL", color: .systemRed) }
-        let normalized = urlRaw.hasPrefix("http") ? urlRaw : "http://" + urlRaw
-        guard let url = URL(string: normalized), url.scheme != nil, url.host != nil else {
-            return showStatus("Invalid URL", color: .systemRed)
+        guard let url = ServerBootstrap.address(from: addressField.text ?? "") else {
+            return showStatus("Enter your server's address, for example 192.168.1.10:\(ServerBootstrap.defaultPort)")
         }
-        guard !user.isEmpty else { return showStatus("Enter the username", color: .systemRed) }
-        guard !pass.isEmpty else { return showStatus("Enter the password", color: .systemRed) }
-
-        ServerBootstrap.setLastBaseURL(url)
-
-        spinner.startAnimating()
-        connectButton.isEnabled = false
-        showStatus("Connecting to \(url.host ?? "server")…", color: .secondaryLabel)
-
+        let session = ServerSession(
+            baseURL: url,
+            username: (usernameField.text ?? "").trimmingCharacters(in: .whitespaces),
+            password: passwordField.text ?? ""
+        )
+        setBusy(true)
+        statusLabel.isHidden = true
         Task { [weak self] in
             guard let self else { return }
+            defer { setBusy(false) }
             do {
-                let reachable = await APIClient.probe(baseURL: url)
-                guard reachable else {
-                    showStatus("Could not reach \(url.host ?? "server")", color: .systemRed)
-                    spinner.stopAnimating()
-                    connectButton.isEnabled = true
-                    return
-                }
-
-                let session = ServerSession(baseURL: url, username: user, password: pass)
-                let api = APIClient(session: session)
-                try await api.login()
-
-                ServerBootstrap.save(baseURL: url, username: user, password: pass)
-                showStatus("Connected", color: .systemGreen)
-                try? await Task.sleep(for: .milliseconds(250))
-                spinner.stopAnimating()
-                onConnected?(api)
+                try await verify(session)
+                ServerBootstrap.save(session)
+                AppLogger.info("Connected to a server", .network)
+                onConnected?(session)
+            } catch APIError.badCredentials where session.password.isEmpty {
+                showStatus("This server needs your username and password.")
             } catch {
-                log.error("Connect failed: \(error)")
-                showStatus(error.localizedDescription, color: .systemRed)
-                spinner.stopAnimating()
-                connectButton.isEnabled = true
+                AppLogger.error("Connect failed: \(error.localizedDescription)", .network)
+                showStatus(error.localizedDescription)
             }
         }
     }
 
-    private func showStatus(_ text: String, color: UIColor) {
+    /// Asks for the server's version, which signs in when needed and proves it is qBittorrent.
+    private func verify(_ session: ServerSession) async throws {
+        let version = try await APIClient(session: session).string(.version)
+        guard version.hasPrefix("v"), version.count < 32 else { throw APIError.unreadableResponse }
+    }
+
+    private func setBusy(_ busy: Bool) {
+        connectButton.isEnabled = !busy
+        connectButton.configuration?.showsActivityIndicator = busy
+        connectButton.configuration?.title = busy ? "Connecting" : "Connect"
+    }
+
+    private func showStatus(_ text: String) {
         statusLabel.text = text
-        statusLabel.textColor = color
         statusLabel.isHidden = false
+        UIAccessibility.post(notification: .announcement, argument: text)
     }
 }

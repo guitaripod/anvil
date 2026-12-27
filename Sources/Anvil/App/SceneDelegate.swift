@@ -2,6 +2,8 @@ import UIKit
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var store: TorrentStore?
+    private var waiting: IncomingTorrent?
 
     func scene(
         _ scene: UIScene,
@@ -12,46 +14,85 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: windowScene)
         window.tintColor = Theme.accent
         self.window = window
+        accept(connectionOptions.urlContexts)
+        showRoot()
         window.makeKeyAndVisible()
-
-        if let session = ServerBootstrap.session() {
-            showMainApp(session: session)
-        } else {
-            showServerSetup()
-        }
     }
 
-    func reconfigureRoot() {
-        if let session = ServerBootstrap.session() {
-            showMainApp(session: session)
-        } else {
-            showServerSetup()
-        }
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        accept(contexts)
+        presentWaiting()
     }
 
-    private func showMainApp(session: ServerSession) {
-        let api = APIClient(session: session)
-        let tabBar = TabBarController(api: api)
-        setRoot(tabBar)
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        presentWaiting()
     }
 
-    private func showServerSetup() {
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        store?.refreshSoon()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        store?.stop()
+    }
+
+    func signOut() {
+        AppLogger.info("Signed out", .lifecycle)
+        store?.stop()
+        store = nil
+        ServerBootstrap.clear()
+        showRoot()
+    }
+
+    private func showRoot(_ verified: ServerSession? = nil) {
+        guard let session = verified ?? ServerBootstrap.session() else { return showSetup() }
+        let store = TorrentStore(api: APIClient(session: session))
+        self.store = store
+        store.start()
+        let navigation = UINavigationController(rootViewController: TorrentsViewController(store: store))
+        navigation.navigationBar.prefersLargeTitles = true
+        setRoot(navigation)
+    }
+
+    private func showSetup() {
         let setup = ServerSetupViewController()
-        setup.onConnected = { [weak self] api in
-            guard let self else { return }
-            setRoot(TabBarController(api: api))
+        setup.onConnected = { [weak self] session in
+            self?.showRoot(session)
+            self?.presentWaiting()
         }
-        setRoot(UINavigationController(rootViewController: setup))
+        setRoot(setup)
     }
 
-    private func setRoot(_ vc: UIViewController) {
+    private func setRoot(_ controller: UIViewController) {
         guard let window else { return }
-        if window.rootViewController == nil {
-            window.rootViewController = vc
+        let replace = { window.rootViewController = controller }
+        guard window.rootViewController != nil else { return replace() }
+        window.rootViewController?.dismiss(animated: false)
+        UIView.transition(with: window, duration: 0.25, options: .transitionCrossDissolve, animations: replace)
+    }
+
+    private func accept(_ contexts: Set<UIOpenURLContext>) {
+        guard !contexts.isEmpty else { return }
+        let incoming = IncomingTorrent(urls: contexts.map(\.url))
+        guard !incoming.isEmpty else { return }
+        waiting = IncomingTorrent(merging: waiting, incoming)
+    }
+
+    /// Opens the add sheet with what another app handed over, once there is a server to send it to.
+    private func presentWaiting() {
+        guard let incoming = waiting,
+              let navigation = window?.rootViewController as? UINavigationController,
+              let torrents = navigation.viewControllers.first as? TorrentsViewController,
+              window?.windowScene?.activationState == .foregroundActive
+        else { return }
+        waiting = nil
+        if let sheet = navigation.presentedViewController as? UINavigationController,
+           let add = sheet.viewControllers.first as? AddTorrentViewController {
+            add.accept(incoming)
+        } else if navigation.presentedViewController != nil {
+            navigation.dismiss(animated: true) { torrents.showAdd(incoming) }
         } else {
-            UIView.transition(with: window, duration: 0.25, options: .transitionCrossDissolve) {
-                window.rootViewController = vc
-            }
+            torrents.showAdd(incoming)
         }
     }
 }

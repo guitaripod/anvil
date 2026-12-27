@@ -5,8 +5,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        AppLogger.info("Launched \(version) on iOS \(UIDevice.current.systemVersion)", .lifecycle)
         NSSetUncaughtExceptionHandler { exception in
-            NSLog("ANVIL EXCEPTION: %@ - %@", exception.name.rawValue, exception.reason ?? "no reason")
+            AppLogger.error("Uncaught \(exception.name.rawValue): \(exception.reason ?? "no reason")", .lifecycle)
+            _ = AppLogger.fileURLs
         }
         return true
     }

@@ -1,29 +1,29 @@
 import UIKit
 
+/// The row of state filters floating over the list, each with its count.
 final class FilterChipsView: UIView {
     var onSelect: ((TorrentFilter) -> Void)?
-    private(set) var selected: TorrentFilter = .all {
-        didSet { refreshSelection() }
-    }
+    private(set) var selected = TorrentFilter.all
     private var counts: [TorrentFilter: Int] = [:]
-    private let stack = UIStackView()
-    private let scrollView = UIScrollView()
     private var buttons: [TorrentFilter: UIButton] = [:]
+    private let scrollView = UIScrollView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         scrollView.showsHorizontalScrollIndicator = false
+        scrollView.scrollsToTop = false
+        scrollView.clipsToBounds = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
 
-        stack.axis = .horizontal
+        let stack = UIStackView()
         stack.spacing = 8
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
 
         for filter in TorrentFilter.allCases {
-            let button = makeButton(for: filter)
+            let button = UIButton(primaryAction: UIAction { [weak self] _ in self?.select(filter) })
             buttons[filter] = button
             stack.addArrangedSubview(button)
         }
@@ -33,68 +33,66 @@ final class FilterChipsView: UIView {
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: Theme.padding),
-            stack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -Theme.padding),
-            stack.heightAnchor.constraint(equalTo: scrollView.heightAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
         ])
-        refreshSelection()
+        render()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: FilterChipsView, _: UITraitCollection) in
+            view.render()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: 48)
-    }
-
-    func setSelected(_ filter: TorrentFilter) {
-        selected = filter
-    }
-
     func setCounts(_ counts: [TorrentFilter: Int]) {
+        guard counts != self.counts else { return }
         self.counts = counts
+        render()
+    }
+
+    private func select(_ filter: TorrentFilter) {
+        guard filter != selected else { return }
+        selected = filter
+        UISelectionFeedbackGenerator().selectionChanged()
+        render()
+        onSelect?(filter)
+    }
+
+    private func render() {
         for (filter, button) in buttons {
-            applyConfiguration(to: button, filter: filter, isSelected: filter == selected)
+            let count = counts[filter] ?? 0
+            let isSelected = filter == selected
+            button.isHidden = !isSelected && count == 0 && (filter == .errored || filter == .active || filter == .stopped)
+            button.configuration = configuration(for: filter, count: count, isSelected: isSelected)
+            button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
     }
 
-    private func makeButton(for filter: TorrentFilter) -> UIButton {
-        let button = UIButton()
-        button.configurationUpdateHandler = nil
-        applyConfiguration(to: button, filter: filter, isSelected: filter == selected)
-        button.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            selected = filter
-            onSelect?(filter)
-        }, for: .touchUpInside)
-        return button
-    }
-
-    private func applyConfiguration(to button: UIButton, filter: TorrentFilter, isSelected: Bool) {
-        var config: UIButton.Configuration = isSelected ? .filled() : .gray()
-        config.image = UIImage(systemName: filter.symbol)
-        config.imagePadding = 6
-        config.cornerStyle = .capsule
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-        var title = filter.title
-        if let count = counts[filter] {
-            title += "  \(count)"
+    private func configuration(for filter: TorrentFilter, count: Int, isSelected: Bool) -> UIButton.Configuration {
+        var configuration: UIButton.Configuration
+        if #available(iOS 26.0, *) {
+            configuration = isSelected ? .prominentGlass() : .glass()
+        } else {
+            configuration = isSelected ? .filled() : .gray()
         }
-        let titleColor: UIColor = isSelected ? .white : .label
-        var attr = AttributedString(title)
-        attr.font = .systemFont(ofSize: 13, weight: .semibold)
-        attr.foregroundColor = titleColor
-        config.attributedTitle = attr
-        config.baseBackgroundColor = isSelected ? filter.tint : .secondarySystemFill
-        config.baseForegroundColor = isSelected ? .white : .label
-        button.configuration = config
-    }
-
-    private func refreshSelection() {
-        for (filter, button) in buttons {
-            applyConfiguration(to: button, filter: filter, isSelected: filter == selected)
+        configuration.image = UIImage(systemName: filter.symbol)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
+        configuration.imagePadding = 5
+        configuration.cornerStyle = .capsule
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 13, bottom: 8, trailing: 13)
+        var title = AttributedString(counts.isEmpty ? filter.title : "\(filter.title) \(count)")
+        title.font = Theme.font(.footnote, weight: .semibold, monospacedDigits: true)
+        configuration.attributedTitle = title
+        if isSelected {
+            configuration.baseBackgroundColor = filter.tint
+            configuration.baseForegroundColor = .white
+        } else {
+            configuration.baseForegroundColor = .label
         }
+        return configuration
     }
 }
