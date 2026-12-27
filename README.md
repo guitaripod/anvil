@@ -1,50 +1,46 @@
 # Anvil
 
-A native iOS qBittorrent client, built on Arch Linux.
-
-![Swift](https://img.shields.io/badge/Swift_6-F05138?style=flat&logo=swift&logoColor=white)
-![Platform](https://img.shields.io/badge/iOS_17+-000000?style=flat&logo=apple&logoColor=white)
-![UIKit](https://img.shields.io/badge/UIKit-2396F3?style=flat&logo=apple&logoColor=white)
-![xtool](https://img.shields.io/badge/xtool-FF6B35?style=flat&logo=hammer&logoColor=white)
-![qBittorrent](https://img.shields.io/badge/qBittorrent-2F67BA?style=flat&logo=qbittorrent&logoColor=white)
-
-Pure programmatic UIKit, cross-compiled from Linux to iOS, deployed to iPhone over USB. No Xcode, no macOS, no storyboards.
+A native iOS client for qBittorrent. UIKit only, no dependencies.
 
 ![Screenshots](screenshots.png)
 
-## Stack
+## What it does
 
-| | |
-|---|---|
-| Language | Swift 6, strict concurrency |
-| UI | UIKit — compositional layouts, diffable data sources, content configurations |
-| Build | SwiftPM, `swift build --swift-sdk arm64-apple-ios` |
-| Deploy | [xtool](https://github.com/xtool-org/xtool) |
-| Backend | qBittorrent Web API v2 (cookie session, JSON polling) |
+- Finds your server over Tailscale and connects by itself when it needs no password
+- Live list with filters, categories, sorting and search, plus start, stop, force start, recheck, rename, move and delete
+- File priorities, trackers, alternative speed limits
+- Adds magnet links and `.torrent` files, including ones opened from other apps
+- Polls only what changed (`sync/maindata`): on a 469-torrent server about 10 KB every 2 seconds instead of 970 KB
+
+## Finding the server
+
+Turn Tailscale on and open the app. It asks the machine names `qbittorrent`, `qbit`, `seedbox`, `nas`, `server`, `homeserver` and `arch` on ports 8080, 8090 and 8118. Anything else can be typed in.
+
+To skip the password on your tailnet, add `100.64.0.0/10` under qBittorrent's Web UI option "Bypass authentication for clients in whitelisted IP subnets".
 
 ## Build
 
 ```bash
-swift build --swift-sdk arm64-apple-ios
+xtool dev build
+xcodebuild test -scheme Anvil -destination 'platform=iOS Simulator,name=<a simulator>'
 ```
 
-## Deploy
+Server tests run when `TEST_RUNNER_ANVIL_TEST_SERVER` points at a throwaway qBittorrent with user `admin` and password `anvil-test`.
 
-```bash
-xtool dev
-```
+`scripts/install-phone.sh` builds, signs and installs on a phone from a Mac; run it without variables to see what it needs.
 
-## Architecture
+## Layout
 
 ```
 Sources/Anvil/
-├── App/         AppDelegate, SceneDelegate, ServerBootstrap
-├── Networking/  APIClient (actor), QBitEndpoint, QBitModels, KeychainHelper
-├── Settings/    ServerSetup, Settings
-├── Torrents/    List, filter chips, cell, stats bar
-├── Detail/      Torrent detail, files, trackers
+├── App/         Launch, scene, saved server
+├── Networking/  APIClient, requests, maindata sync, server finder, keychain
+├── Store/       The one polling loop every screen reads
+├── Torrents/    List, filters, actions
+├── Detail/      Torrent, files, trackers
 ├── Add/         Add torrent
-└── Shared/      Theme, TabBar, Formatters, ProgressBar
+├── Incoming/    Magnet links and .torrent files
+├── Settings/    Setup and settings
+├── Logging/     Size-capped diagnostics log
+└── Shared/      Theme, formatting, small views
 ```
-
-Zero dependencies. Foundation + UIKit + Security.

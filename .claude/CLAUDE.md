@@ -3,7 +3,7 @@
 ## Stack
 - Swift 6, UIKit, programmatic UI only
 - iOS 17+
-- Built and deployed from Linux via xtool + SwiftPM
+- Built with xtool + SwiftPM; needs an iOS Swift SDK (on the Mac)
 - No Xcode, no Interface Builder, no storyboards, no xibs
 
 ## Architecture
@@ -21,18 +21,18 @@
 - Prefer UIStackView for all multi-view layouts. Only use raw constraints when stack views can't express the layout (e.g., aspect ratio constraints, overlay positioning)
 
 ## Build & Deploy
-- `swift build --swift-sdk arm64-apple-ios` — cross-compile check after every change (~0.1s, no device needed)
-- xtool needs the swiftly toolchain's runtime on `LD_LIBRARY_PATH` (see `.claude/skills/deploy.md`)
-- At the end of each task, use the `/deploy` skill to compile-check and install to the connected iPhone
+- `xtool dev build` compiles; `xcodebuild test -scheme Anvil` runs the tests on a simulator
+- At the end of each task, use the `/deploy` skill to install on the iPhone
 - Bundle ID: com.guitaripod.anvil
 
 ## Backend
 - qBittorrent Web API v2 (https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0))
 - Target server: qbittorrent-nox 5.x
-- Auth: cookie session via POST /api/v2/auth/login (form: username, password). Cookie `QBT_SID_<port>` is held by the APIClient's ephemeral URLSession
+- Auth: cookie session via POST /api/v2/auth/login (form: username, password). Cookie `QBT_SID_<port>` is held by the APIClient's ephemeral URLSession; sign in only after a 403
 - The `Referer` header MUST match the WebUI base URL on login
+- Login answers 204, a wrong password 401, a banned client 403
 - v5+ uses `/torrents/stop` and `/torrents/start` (the legacy `pause`/`resume` endpoints return 404)
-- Periodic refresh: GET /torrents/info + /transfer/info every 2s when foregrounded
+- Periodic refresh: GET /sync/maindata every 2s when foregrounded, from TorrentStore only
 - Password stored in Keychain; base URL + username in UserDefaults
 
 ## Code Style
@@ -44,6 +44,5 @@
 - Observation framework over KVO/NotificationCenter where applicable
 
 ## Logging
-- Never use `print()` — it does not appear in xtool device logs
-- Use `os.log` (import os) or `NSLog` for all debug/diagnostic output
-- os.log preferred: `import os; Logger(subsystem: "com.guitaripod.anvil", category: "networking").info("message")`
+- Never use `print()`
+- Log through `AppLogger`, which writes OSLog and `Library/Logs/anvil.log`
