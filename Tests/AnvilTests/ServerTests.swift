@@ -36,6 +36,12 @@ struct ServerTests {
         return false
     }
 
+    @Test func findsTheServerAndSkipsDeadAddresses() async throws {
+        let dead = try #require(URL(string: "http://127.0.0.1:1"))
+        let found = await ServerFinder.search([dead, base])
+        #expect(found == [FoundServer(url: base, needsPassword: true, torrentCount: nil)])
+    }
+
     @Test func signsInOnlyWhenTheServerAsks() async throws {
         let version = try await client().string(.version)
         #expect(version.hasPrefix("v"))

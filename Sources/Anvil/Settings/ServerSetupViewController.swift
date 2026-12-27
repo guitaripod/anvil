@@ -8,11 +8,26 @@ final class ServerSetupViewController: UIViewController {
     private let passwordField = UITextField()
     private let connectButton = UIButton(configuration: .filled())
     private let statusLabel = UILabel()
+    private let finder = ServerFinderView()
+    private var search: Task<Void, Never>?
+    private var found: [FoundServer] = []
+    private var connectsAutomatically: Bool
+
+    init(connectsAutomatically: Bool) {
+        self.connectsAutomatically = connectsAutomatically
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
 
-        let form = UIStackView(arrangedSubviews: [makeHeader(), makeFields(), connectButton, statusLabel, makeHint()])
+        let form = UIStackView(arrangedSubviews: [makeHeader(), finder, makeFields(), connectButton, statusLabel, makeHint()])
         form.spacing = 16
         form.setCustomSpacing(28, after: form.arrangedSubviews[0])
         installScrollingForm(form)
@@ -31,6 +46,45 @@ final class ServerSetupViewController: UIViewController {
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.isHidden = true
+
+        finder.onPick = { [weak self] server in self?.pick(server) }
+        finder.onSearchAgain = { [weak self] in self?.searchTailnet() }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(searchIfNothingFound),
+            name: UIApplication.didBecomeActiveNotification, object: nil
+        )
+        searchTailnet()
+    }
+
+    @objc private func searchIfNothingFound() {
+        if found.isEmpty, search == nil { searchTailnet() }
+    }
+
+    /// Looks for servers and, unless the person just signed out or started typing, connects to the first open one.
+    private func searchTailnet() {
+        search?.cancel()
+        finder.showSearching()
+        search = Task { [weak self] in
+            let servers = await ServerFinder.search(ServerFinder.candidates(remembered: ServerBootstrap.lastBaseURL()))
+            guard let self, !Task.isCancelled else { return }
+            search = nil
+            found = servers
+            finder.show(servers, onTailnet: ServerFinder.isOnTailnet)
+            AppLogger.info("Tailnet search found \(servers.count) server(s)", .network)
+            let typing = [addressField, usernameField, passwordField].contains(where: \.isFirstResponder)
+            if connectsAutomatically, !typing, let open = servers.first, !open.needsPassword { pick(open) }
+        }
+    }
+
+    private func pick(_ server: FoundServer) {
+        connectsAutomatically = false
+        addressField.text = server.url.absoluteString
+        if server.needsPassword, (passwordField.text ?? "").isEmpty {
+            showStatus("Enter the username and password for \(server.name).")
+            usernameField.becomeFirstResponder()
+        } else {
+            connect()
+        }
     }
 
     private func makeHeader() -> UIView {

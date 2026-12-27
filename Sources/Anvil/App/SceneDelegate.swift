@@ -41,11 +41,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         store?.stop()
         store = nil
         ServerBootstrap.clear()
-        showRoot()
+        showSetup(connectsAutomatically: false)
     }
 
     private func showRoot(_ verified: ServerSession? = nil) {
-        guard let session = verified ?? ServerBootstrap.session() else { return showSetup() }
+        guard let session = verified ?? ServerBootstrap.session() else { return showSetup(connectsAutomatically: true) }
         let store = TorrentStore(api: APIClient(session: session))
         self.store = store
         store.start()
@@ -54,8 +54,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         setRoot(navigation)
     }
 
-    private func showSetup() {
-        let setup = ServerSetupViewController()
+    private func showSetup(connectsAutomatically: Bool) {
+        let setup = ServerSetupViewController(connectsAutomatically: connectsAutomatically)
         setup.onConnected = { [weak self] session in
             self?.showRoot(session)
             self?.presentWaiting()

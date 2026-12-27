@@ -46,3 +46,27 @@ struct InputTests {
         #expect(sizes.allSatisfy { $0 < 500 })
     }
 }
+
+struct ServerFinderTests {
+    @Test func tellsQBittorrentFromOtherWebServers() {
+        #expect(ServerFinder.needsPassword(status: 200, body: "v5.3.1") == false)
+        #expect(ServerFinder.needsPassword(status: 403, body: "Forbidden") == true)
+        #expect(ServerFinder.needsPassword(status: 200, body: "<!DOCTYPE html>") == nil)
+        #expect(ServerFinder.needsPassword(status: 403, body: "<html>403</html>") == nil)
+        #expect(ServerFinder.needsPassword(status: 404, body: "Not Found") == nil)
+    }
+
+    @Test func asksTheRememberedServerFirstAndOnce() throws {
+        let remembered = try #require(URL(string: "http://arch:8090"))
+        let candidates = ServerFinder.candidates(remembered: remembered)
+        #expect(candidates.first == remembered)
+        #expect(candidates.filter { $0 == remembered }.count == 1)
+    }
+
+    @Test(arguments: [
+        (UInt32(0x6440_0001), true), (0x647F_FFFE, true), (0x6480_0001, false), (0xC0A8_0101, false),
+    ])
+    func knowsATailscaleAddress(address: UInt32, expected: Bool) {
+        #expect(ServerFinder.isTailscaleAddress(address) == expected)
+    }
+}
